@@ -78,6 +78,30 @@ class V2SessionManagerTest {
         }
     }
 
+    @Test
+    void resumeReplaysDurableMessagesAndCompletes() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            UUID afterMessageId = UUID.randomUUID();
+            DurableMessage message = fixture.message("replayed");
+            fixture.messages.afterMessages = List.of(message);
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+
+            fixture.manager.handle(fixture.session.session(), """
+                    {"protocolVersion":2,"type":"RESUME","correlationId":"resume-1",
+                     "afterMessageId":"%s"}
+                    """.formatted(afterMessageId));
+
+            assertEquals(afterMessageId, fixture.messages.lastAfterMessageId);
+            ServerEvent replayed = fixture.session.sentEvent(1);
+            ServerEvent complete = fixture.session.sentEvent(2);
+            assertEquals(ServerEventType.CHAT, replayed.type());
+            assertEquals(message.messageId(), replayed.eventId());
+            assertEquals("resume-1", replayed.correlationId());
+            assertEquals(ServerEventType.RESUME_COMPLETE, complete.type());
+            assertEquals("resume-1", complete.correlationId());
+        }
+    }
 
 
 
