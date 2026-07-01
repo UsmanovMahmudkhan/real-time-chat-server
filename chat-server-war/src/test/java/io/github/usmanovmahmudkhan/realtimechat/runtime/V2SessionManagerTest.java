@@ -126,6 +126,22 @@ class V2SessionManagerTest {
         }
     }
 
+    @Test
+    void slowOutboundConsumerIsClosedAndCountedWhenQueueLimitIsExceeded() {
+        try (TestFixture fixture = new TestFixture(1, SendMode.HOLD)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+
+            fixture.coordination.emit(ServerEvent.chat(fixture.message("queued"), "publish-1"));
+            fixture.coordination.emit(ServerEvent.chat(fixture.message("overflow"), "publish-2"));
+
+            assertEquals(1.0, fixture.counter("realtimechat_slow_consumers_total").count());
+            assertEquals(1, fixture.coordination.unsubscribeCount);
+            assertTrue(fixture.session.closed());
+            assertEquals(CloseReason.CloseCodes.TRY_AGAIN_LATER, fixture.session.closeReason().getCloseCode());
+            assertEquals(0.0, fixture.activeSessions());
+        }
+    }
 
 
     private static final class TestFixture implements AutoCloseable {
