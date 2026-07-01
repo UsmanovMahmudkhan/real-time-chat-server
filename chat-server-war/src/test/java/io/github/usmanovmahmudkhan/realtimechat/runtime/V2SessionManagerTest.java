@@ -103,6 +103,28 @@ class V2SessionManagerTest {
         }
     }
 
+    @Test
+    void protocolViolationsSendErrorsIncrementMetricAndCloseAfterThreshold() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+
+            fixture.manager.handle(fixture.session.session(), "{\"protocolVersion\":2,\"type\":\"PING\"}");
+            fixture.manager.handle(fixture.session.session(), "{\"protocolVersion\":2,\"type\":\"PING\"}");
+            fixture.manager.handle(fixture.session.session(), "{\"protocolVersion\":2,\"type\":\"PING\"}");
+
+            assertEquals(3.0, fixture.counter("realtimechat_events_rejected_total").count());
+            assertEquals(1, fixture.coordination.unsubscribeCount);
+            assertTrue(fixture.session.closed());
+            assertEquals(CloseReason.CloseCodes.VIOLATED_POLICY, fixture.session.closeReason().getCloseCode());
+            List<ServerEvent> errors = fixture.session.sentEvents().stream()
+                    .filter(event -> event.type() == ServerEventType.ERROR)
+                    .toList();
+            assertEquals(3, errors.size());
+            assertTrue(errors.stream().allMatch(event -> event.errorCode() == ErrorCode.INVALID_EVENT));
+            assertEquals(0.0, fixture.activeSessions());
+        }
+    }
 
 
 
