@@ -1,0 +1,247 @@
+package io.github.usmanovmahmudkhan.realtimechat.runtime;
+
+import io.github.usmanovmahmudkhan.realtimechat.core.domain.AuthenticatedUser;
+import io.github.usmanovmahmudkhan.realtimechat.core.domain.DurableMessage;
+import io.github.usmanovmahmudkhan.realtimechat.core.domain.MessageStatus;
+import io.github.usmanovmahmudkhan.realtimechat.core.domain.RoomAccess;
+import io.github.usmanovmahmudkhan.realtimechat.core.domain.RoomVisibility;
+import io.github.usmanovmahmudkhan.realtimechat.core.domain.TenantRole;
+import io.github.usmanovmahmudkhan.realtimechat.core.port.AccessRepository;
+import io.github.usmanovmahmudkhan.realtimechat.core.port.CoordinationService;
+import io.github.usmanovmahmudkhan.realtimechat.core.port.MessageRepository;
+import io.github.usmanovmahmudkhan.realtimechat.core.protocol.ErrorCode;
+import io.github.usmanovmahmudkhan.realtimechat.core.protocol.ProtocolCodec;
+import io.github.usmanovmahmudkhan.realtimechat.core.protocol.ServerEvent;
+import io.github.usmanovmahmudkhan.realtimechat.core.protocol.ServerEventType;
+import io.github.usmanovmahmudkhan.realtimechat.core.service.AuthorizationService;
+import io.github.usmanovmahmudkhan.realtimechat.core.service.MessageCommandService;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.prometheusmetrics.PrometheusConfig;
+import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
+import jakarta.websocket.CloseReason;
+import jakarta.websocket.RemoteEndpoint;
+import jakarta.websocket.SendHandler;
+import jakarta.websocket.SendResult;
+import jakarta.websocket.Session;
+import org.junit.jupiter.api.Test;
+
+import java.io.IOException;
+import java.lang.reflect.Proxy;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class V2SessionManagerTest {
+    private static final ProtocolCodec CODEC = new ProtocolCodec();
+
+
+
+
+
+
+
+    private static final class TestFixture implements AutoCloseable {
+        private final UUID tenantId = UUID.randomUUID();
+        private final UUID roomId = UUID.randomUUID();
+        private final AuthenticatedUser user = new AuthenticatedUser(UUID.randomUUID(), tenantId, "subject",
+                "Test User", Set.of(TenantRole.MEMBER));
+        private final FakeMessages messages = new FakeMessages();
+        private final FakeCoordination coordination = new FakeCoordination();
+        private final PrometheusMeterRegistry metrics = new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
+        private final TestSession session;
+        private final V2SessionManager manager;
+
+        private TestFixture(int maximumQueueSize, SendMode sendMode) {
+            this.session = new TestSession(sendMode);
+            AccessRepository access = (ignoredUser, ignoredTenant, ignoredRoom) ->
+                    Optional.of(new RoomAccess(tenantId, roomId, RoomVisibility.PUBLIC, false, Set.of()));
+            MessageCommandService commandService = new MessageCommandService(messages, access, coordination,
+                    new AuthorizationService(), 1000, 100);
+            this.manager = new V2SessionManager(commandService, coordination, metrics, maximumQueueSize);
+        }
+
+        private DurableMessage message(String content) {
+            return new DurableMessage(UUID.randomUUID(), tenantId, roomId, user.userId(), user.displayName(),
+                    content, MessageStatus.ACTIVE, Instant.now());
+        }
+
+        private double activeSessions() {
+            Gauge gauge = metrics.find("realtimechat_active_sessions").gauge();
+            assertNotNull(gauge);
+            return gauge.value();
+        }
+
+        private Counter counter(String name) {
+            Counter counter = metrics.find(name).counter();
+            assertNotNull(counter);
+            return counter;
+        }
+
+        @Override
+        public void close() {
+            manager.close();
+            metrics.close();
+        }
+    }
+
+    private enum SendMode {
+        COMPLETE,
+        HOLD,
+        FAIL
+    }
+
+    private static final class TestSession {
+        private final AtomicBoolean open = new AtomicBoolean(true);
+        private final List<String> sent = new ArrayList<>();
+        private final SendMode sendMode;
+        private CloseReason closeReason;
+        private final RemoteEndpoint.Async async;
+        private final Session session;
+
+        private TestSession(SendMode sendMode) {
+            this.sendMode = sendMode;
+            this.async = (RemoteEndpoint.Async) Proxy.newProxyInstance(
+                    RemoteEndpoint.Async.class.getClassLoader(),
+                    new Class<?>[]{RemoteEndpoint.Async.class},
+                    (proxy, method, arguments) -> {
+                        if (method.getName().equals("sendText")) {
+                            sent.add((String) arguments[0]);
+                            if (arguments.length == 2 && arguments[1] instanceof SendHandler handler) {
+                                if (sendMode == SendMode.COMPLETE) {
+                                    handler.onResult(new SendResult());
+                                } else if (sendMode == SendMode.FAIL) {
+                                    handler.onResult(new SendResult(new IOException("send failed")));
+                                }
+                            }
+                        }
+                        return defaultValue(method.getReturnType());
+                    }
+            );
+            this.session = (Session) Proxy.newProxyInstance(
+                    Session.class.getClassLoader(),
+                    new Class<?>[]{Session.class},
+                    (proxy, method, arguments) -> switch (method.getName()) {
+                        case "isOpen" -> open.get();
+                        case "getAsyncRemote" -> async;
+                        case "getId" -> "test-session";
+                        case "close" -> {
+                            open.set(false);
+                            if (arguments != null && arguments.length == 1
+                                    && arguments[0] instanceof CloseReason reason) {
+                                closeReason = reason;
+                            }
+                            yield null;
+                        }
+                        case "hashCode" -> System.identityHashCode(proxy);
+                        case "equals" -> proxy == arguments[0];
+                        case "toString" -> "TestSession";
+                        default -> defaultValue(method.getReturnType());
+                    }
+            );
+        }
+
+        private Session session() {
+            return session;
+        }
+
+        private boolean closed() {
+            return !open.get();
+        }
+
+        private CloseReason closeReason() {
+            return closeReason;
+        }
+
+        private ServerEvent sentEvent(int index) {
+            return CODEC.decodeServer(sent.get(index));
+        }
+
+        private List<ServerEvent> sentEvents() {
+            return sent.stream().map(CODEC::decodeServer).toList();
+        }
+    }
+
+    private static final class FakeMessages implements MessageRepository {
+        private List<DurableMessage> afterMessages = List.of();
+        private UUID lastAfterMessageId;
+
+        public DurableMessage persist(DurableMessage message, UUID idempotencyKey, String correlationId) {
+            return message;
+        }
+
+        public Optional<DurableMessage> findByIdempotencyKey(UUID tenantId, UUID senderId, UUID idempotencyKey) {
+            return Optional.empty();
+        }
+
+        public List<DurableMessage> findAfter(UUID tenantId, UUID roomId, UUID afterMessageId, int limit) {
+            lastAfterMessageId = afterMessageId;
+            return afterMessages;
+        }
+
+        public boolean isReady() {
+            return true;
+        }
+    }
+
+    private static final class FakeCoordination implements CoordinationService {
+        private int subscribeCount;
+        private int unsubscribeCount;
+        private int touchPresenceCount;
+        private Consumer<ServerEvent> subscriber;
+
+        public void publish(ServerEvent event) {
+            emit(event);
+        }
+
+        public AutoCloseable subscribe(UUID tenantId, UUID roomId, Consumer<ServerEvent> consumer) {
+            subscribeCount++;
+            subscriber = consumer;
+            return () -> unsubscribeCount++;
+        }
+
+        public boolean allow(String dimension, String key, int limit, Duration window) {
+            return true;
+        }
+
+        public void touchPresence(UUID tenantId, UUID roomId, UUID userId, Duration lease) {
+            touchPresenceCount++;
+        }
+
+        public boolean isReady() {
+            return true;
+        }
+
+        public void close() {
+        }
+
+        private void emit(ServerEvent event) {
+            if (subscriber != null) {
+                subscriber.accept(event);
+            }
+        }
+    }
+
+    private static Object defaultValue(Class<?> type) {
+        if (!type.isPrimitive()) {
+            return null;
+        }
+        if (type == boolean.class) {
+            return false;
+        }
+        if (type == char.class) {
+            return '\0';
+        }
+        return 0;
+    }
+}
