@@ -45,6 +45,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class V2SessionManagerTest {
     private static final ProtocolCodec CODEC = new ProtocolCodec();
 
+    @Test
+    void joinSubscribesRefreshesPresenceTracksSessionAndSendsConnected() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+
+            assertEquals(1, fixture.coordination.subscribeCount);
+            assertEquals(1, fixture.coordination.touchPresenceCount);
+            assertEquals(1.0, fixture.activeSessions());
+            ServerEvent connected = fixture.session.sentEvent(0);
+            assertEquals(ServerEventType.CONNECTED, connected.type());
+            assertEquals("open-1", connected.correlationId());
+            assertEquals(fixture.tenantId, connected.tenantId());
+            assertEquals(fixture.roomId, connected.roomId());
+        }
+    }
 
 
 
