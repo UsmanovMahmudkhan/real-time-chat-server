@@ -143,6 +143,18 @@ class V2SessionManagerTest {
         }
     }
 
+    @Test
+    void sendFailureClosesSessionAndUnsubscribes() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.FAIL)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+
+            assertTrue(fixture.session.closed());
+            assertEquals(CloseReason.CloseCodes.UNEXPECTED_CONDITION, fixture.session.closeReason().getCloseCode());
+            assertEquals(1, fixture.coordination.unsubscribeCount);
+            assertEquals(0.0, fixture.activeSessions());
+        }
+    }
 
     private static final class TestFixture implements AutoCloseable {
         private final UUID tenantId = UUID.randomUUID();
