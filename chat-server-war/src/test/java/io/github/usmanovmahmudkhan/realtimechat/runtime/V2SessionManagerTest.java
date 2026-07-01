@@ -62,6 +62,21 @@ class V2SessionManagerTest {
         }
     }
 
+    @Test
+    void pingRefreshesPresenceAndReturnsPong() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+
+            fixture.manager.handle(fixture.session.session(),
+                    "{\"protocolVersion\":2,\"type\":\"PING\",\"correlationId\":\"ping-1\"}");
+
+            assertEquals(2, fixture.coordination.touchPresenceCount);
+            ServerEvent pong = fixture.session.sentEvent(1);
+            assertEquals(ServerEventType.PONG, pong.type());
+            assertEquals("ping-1", pong.correlationId());
+        }
+    }
 
 
 
