@@ -8,6 +8,7 @@ public record ClientEvent(
         String correlationId,
         UUID idempotencyKey,
         UUID afterMessageId,
-        String content
+        String content,
+        UUID targetMessageId
 ) {
 }

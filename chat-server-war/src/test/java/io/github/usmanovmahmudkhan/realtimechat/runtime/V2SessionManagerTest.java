@@ -71,7 +71,9 @@ class V2SessionManagerTest {
             fixture.manager.handle(fixture.session.session(),
                     "{\"protocolVersion\":2,\"type\":\"PING\",\"correlationId\":\"ping-1\"}");
 
-            assertEquals(2, fixture.coordination.touchPresenceCount);
+            // Presence is throttled to once per 15s: the ping right after join
+            // must not trigger a second Redis touch.
+            assertEquals(1, fixture.coordination.touchPresenceCount);
             ServerEvent pong = fixture.session.sentEvent(1);
             assertEquals(ServerEventType.PONG, pong.type());
             assertEquals("ping-1", pong.correlationId());
@@ -144,6 +146,160 @@ class V2SessionManagerTest {
     }
 
     @Test
+    void typingPublishesTypingAndSenderReceivesNoEcho() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+
+            fixture.manager.handle(fixture.session.session(),
+                    "{\"protocolVersion\":2,\"type\":\"TYPING\",\"correlationId\":\"typing-1\"}");
+
+            assertEquals(1, fixture.coordination.published.size());
+            ServerEvent published = fixture.coordination.published.get(0);
+            assertEquals(ServerEventType.TYPING, published.type());
+            assertEquals(fixture.user.userId(), published.actorId());
+            assertEquals("Test User", published.actorDisplayName());
+            // The sender's own echo is suppressed: only CONNECTED was delivered.
+            assertEquals(1, fixture.session.sentEvents().size());
+            assertTrue(fixture.session.sentEvents().stream()
+                    .noneMatch(event -> event.type() == ServerEventType.TYPING));
+        }
+    }
+
+    @Test
+    void typingRateLimitedIsSilentlyDropped() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+            fixture.coordination.deniedDimensions.add("typing-user");
+
+            fixture.manager.handle(fixture.session.session(),
+                    "{\"protocolVersion\":2,\"type\":\"TYPING\",\"correlationId\":\"typing-1\"}");
+
+            assertTrue(fixture.coordination.published.isEmpty());
+            assertEquals(1, fixture.session.sentEvents().size());
+            assertEquals(0.0, fixture.counter("realtimechat_events_rejected_total").count());
+        }
+    }
+
+    @Test
+    void reactionWithValidEmojiPublishesReaction() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+            UUID target = UUID.randomUUID();
+
+            fixture.manager.handle(fixture.session.session(), """
+                    {"protocolVersion":2,"type":"REACT","correlationId":"react-1",
+                     "targetMessageId":"%s","content":"👍"}
+                    """.formatted(target));
+
+            assertEquals(1, fixture.coordination.published.size());
+            ServerEvent published = fixture.coordination.published.get(0);
+            assertEquals(ServerEventType.REACTION, published.type());
+            assertEquals(target, published.targetMessageId());
+            assertEquals("👍", published.detail());
+            assertEquals(fixture.user.userId(), published.actorId());
+            assertEquals("Test User", published.actorDisplayName());
+            // Sender does not receive its own reaction echo.
+            assertTrue(fixture.session.sentEvents().stream()
+                    .noneMatch(event -> event.type() == ServerEventType.REACTION));
+        }
+    }
+
+    @Test
+    void reactionWithInvalidEmojiSendsError() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+
+            fixture.manager.handle(fixture.session.session(), """
+                    {"protocolVersion":2,"type":"REACT","correlationId":"react-1",
+                     "targetMessageId":"%s","content":"hello"}
+                    """.formatted(UUID.randomUUID()));
+
+            assertTrue(fixture.coordination.published.isEmpty());
+            List<ServerEvent> errors = fixture.session.sentEvents().stream()
+                    .filter(event -> event.type() == ServerEventType.ERROR)
+                    .toList();
+            assertEquals(1, errors.size());
+            assertEquals(ErrorCode.INVALID_MESSAGE, errors.get(0).errorCode());
+        }
+    }
+
+    @Test
+    void reactionWithoutTargetSendsError() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+
+            fixture.manager.handle(fixture.session.session(),
+                    "{\"protocolVersion\":2,\"type\":\"REACT\",\"correlationId\":\"react-1\",\"content\":\"👍\"}");
+
+            assertTrue(fixture.coordination.published.isEmpty());
+            List<ServerEvent> errors = fixture.session.sentEvents().stream()
+                    .filter(event -> event.type() == ServerEventType.ERROR)
+                    .toList();
+            assertEquals(1, errors.size());
+            assertEquals(ErrorCode.INVALID_MESSAGE, errors.get(0).errorCode());
+        }
+    }
+
+    @Test
+    void ackWithAfterMessageIdPublishesReadReceipt() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+            UUID after = UUID.randomUUID();
+
+            fixture.manager.handle(fixture.session.session(), """
+                    {"protocolVersion":2,"type":"ACK","correlationId":"ack-1",
+                     "afterMessageId":"%s"}
+                    """.formatted(after));
+
+            assertEquals(1, fixture.coordination.published.size());
+            ServerEvent published = fixture.coordination.published.get(0);
+            assertEquals(ServerEventType.READ, published.type());
+            assertEquals(after, published.targetMessageId());
+            assertEquals(fixture.user.userId(), published.actorId());
+            assertTrue(fixture.session.sentEvents().stream()
+                    .noneMatch(event -> event.type() == ServerEventType.READ));
+        }
+    }
+
+    @Test
+    void ackWithoutAfterMessageIdPublishesNothing() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+
+            fixture.manager.handle(fixture.session.session(),
+                    "{\"protocolVersion\":2,\"type\":\"ACK\",\"correlationId\":\"ack-1\"}");
+
+            assertTrue(fixture.coordination.published.isEmpty());
+            assertEquals(1, fixture.session.sentEvents().size());
+        }
+    }
+
+    @Test
+    void presenceTouchHappensAgainAfterThrottleWindow() throws InterruptedException {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE, Duration.ofMillis(50))) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+            assertEquals(1, fixture.coordination.touchPresenceCount);
+
+            fixture.manager.handle(fixture.session.session(),
+                    "{\"protocolVersion\":2,\"type\":\"PING\",\"correlationId\":\"ping-1\"}");
+            assertEquals(1, fixture.coordination.touchPresenceCount);
+
+            Thread.sleep(60);
+            fixture.manager.handle(fixture.session.session(),
+                    "{\"protocolVersion\":2,\"type\":\"PING\",\"correlationId\":\"ping-2\"}");
+            assertEquals(2, fixture.coordination.touchPresenceCount);
+        }
+    }
+
+    @Test
     void sendFailureClosesSessionAndUnsubscribes() {
         try (TestFixture fixture = new TestFixture(10, SendMode.FAIL)) {
             fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
@@ -168,12 +324,17 @@ class V2SessionManagerTest {
         private final V2SessionManager manager;
 
         private TestFixture(int maximumQueueSize, SendMode sendMode) {
+            this(maximumQueueSize, sendMode, Duration.ofSeconds(15));
+        }
+
+        private TestFixture(int maximumQueueSize, SendMode sendMode, Duration presenceThrottle) {
             this.session = new TestSession(sendMode);
             AccessRepository access = (ignoredUser, ignoredTenant, ignoredRoom) ->
                     Optional.of(new RoomAccess(tenantId, roomId, RoomVisibility.PUBLIC, false, Set.of()));
             MessageCommandService commandService = new MessageCommandService(messages, access, coordination,
                     new AuthorizationService(), 1000, 100);
-            this.manager = new V2SessionManager(commandService, coordination, metrics, maximumQueueSize);
+            this.manager = new V2SessionManager(commandService, coordination, metrics, maximumQueueSize,
+                    presenceThrottle);
         }
 
         private DurableMessage message(String content) {
@@ -303,9 +464,12 @@ class V2SessionManagerTest {
         private int subscribeCount;
         private int unsubscribeCount;
         private int touchPresenceCount;
+        private final List<ServerEvent> published = new ArrayList<>();
+        private final Set<String> deniedDimensions = new java.util.HashSet<>();
         private Consumer<ServerEvent> subscriber;
 
         public void publish(ServerEvent event) {
+            published.add(event);
             emit(event);
         }
 
@@ -316,7 +480,7 @@ class V2SessionManagerTest {
         }
 
         public boolean allow(String dimension, String key, int limit, Duration window) {
-            return true;
+            return !deniedDimensions.contains(dimension);
         }
 
         public void touchPresence(UUID tenantId, UUID roomId, UUID userId, Duration lease) {

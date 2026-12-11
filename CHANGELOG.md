@@ -2,6 +2,21 @@
 
 All notable changes to this project will be documented in this file.
 
+## Unreleased - 2026-12-11
+
+- Added ephemeral typing indicators (`TYPING` client event, `TYPING` server
+  event with `actorId`/`actorDisplayName`), rate-limited to 5 per 10s per
+  user and never echoed back to the sender.
+- Added ephemeral message reactions (`REACT` / `REACTION`) with a strict
+  nine-emoji allowlist (`👍 ❤️ 😂 🎉 😮 😢 🔥 👏 🙏`), rate-limited to 10
+  per 10s per user; invalid emoji or a missing target is rejected with
+  `INVALID_MESSAGE`.
+- Turned the previously dead `ACK` into read receipts: `ACK` with
+  `afterMessageId` now publishes an ephemeral `READ` server event for the
+  room; a bare `ACK` remains a no-op.
+- Throttled presence touches in `V2SessionManager` to at most once per
+  15 seconds per session (was one Redis call per WebSocket event).
+
 ## 2.1.1 - 2026-06-10
 
 - Pinned Netty to 4.2.15.Final (above the version managed by Lettuce) to fix

@@ -17,16 +17,45 @@ public record ServerEvent(
         ErrorCode errorCode,
         Long retryAfterMillis,
         DurableMessage message,
-        String detail
+        String detail,
+        UUID actorId,
+        String actorDisplayName,
+        UUID targetMessageId
 ) {
     public static ServerEvent chat(DurableMessage message, String correlationId) {
         return new ServerEvent(2, message.messageId(), ServerEventType.CHAT, message.tenantId(),
-                message.roomId(), message.createdAt(), correlationId, null, null, message, null);
+                message.roomId(), message.createdAt(), correlationId, null, null, message, null,
+                null, null, null);
     }
 
     public static ServerEvent error(UUID tenantId, UUID roomId, String correlationId,
                                     ErrorCode code, String detail) {
         return new ServerEvent(2, UuidV7.next(), ServerEventType.ERROR, tenantId, roomId,
-                Instant.now(), correlationId, code, null, null, detail);
+                Instant.now(), correlationId, code, null, null, detail, null, null, null);
+    }
+
+    /** Ephemeral typing indicator. Never persisted; fanned out via coordination only. */
+    public static ServerEvent typing(UUID tenantId, UUID roomId, UUID actorId,
+                                     String actorDisplayName, String correlationId) {
+        return new ServerEvent(2, UuidV7.next(), ServerEventType.TYPING, tenantId, roomId,
+                Instant.now(), correlationId, null, null, null, null,
+                actorId, actorDisplayName, null);
+    }
+
+    /** Ephemeral message reaction. `detail` carries the single emoji. Never persisted. */
+    public static ServerEvent reaction(UUID tenantId, UUID roomId, UUID actorId,
+                                       String actorDisplayName, UUID targetMessageId,
+                                       String emoji, String correlationId) {
+        return new ServerEvent(2, UuidV7.next(), ServerEventType.REACTION, tenantId, roomId,
+                Instant.now(), correlationId, null, null, null, emoji,
+                actorId, actorDisplayName, targetMessageId);
+    }
+
+    /** Ephemeral read receipt. `targetMessageId` is the last message the actor read. */
+    public static ServerEvent read(UUID tenantId, UUID roomId, UUID actorId,
+                                   String actorDisplayName, UUID targetMessageId, String correlationId) {
+        return new ServerEvent(2, UuidV7.next(), ServerEventType.READ, tenantId, roomId,
+                Instant.now(), correlationId, null, null, null, null,
+                actorId, actorDisplayName, targetMessageId);
     }
 }
