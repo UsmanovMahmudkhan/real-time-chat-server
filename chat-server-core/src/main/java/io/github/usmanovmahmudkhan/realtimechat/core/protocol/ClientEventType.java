@@ -4,5 +4,7 @@ public enum ClientEventType {
     CHAT,
     RESUME,
     ACK,
-    PING
+    PING,
+    TYPING,
+    REACT
 }

@@ -27,6 +27,7 @@ public final class V2SessionManager implements AutoCloseable {
     private final ProtocolCodec codec = new ProtocolCodec();
     private final ConcurrentHashMap<Session, SessionState> sessions = new ConcurrentHashMap<>();
     private final int maximumQueueSize;
+    private final Duration presenceThrottle;
     private final Counter delivered;
     private final Counter rejected;
     private final Counter slowConsumers;
@@ -34,9 +35,16 @@ public final class V2SessionManager implements AutoCloseable {
 
     public V2SessionManager(MessageCommandService messages, CoordinationService coordination,
                             PrometheusMeterRegistry metrics, int maximumQueueSize) {
+        this(messages, coordination, metrics, maximumQueueSize, Duration.ofSeconds(15));
+    }
+
+    public V2SessionManager(MessageCommandService messages, CoordinationService coordination,
+                            PrometheusMeterRegistry metrics, int maximumQueueSize,
+                            Duration presenceThrottle) {
         this.messages = messages;
         this.coordination = coordination;
         this.maximumQueueSize = maximumQueueSize;
+        this.presenceThrottle = presenceThrottle;
         this.delivered = Counter.builder("realtimechat_messages_delivered_total").register(metrics);
         this.rejected = Counter.builder("realtimechat_events_rejected_total").register(metrics);
         this.slowConsumers = Counter.builder("realtimechat_slow_consumers_total").register(metrics);
@@ -54,14 +62,23 @@ public final class V2SessionManager implements AutoCloseable {
         }
         SessionState state = new SessionState(session, user, tenantId, roomId);
         try {
-            state.subscription = coordination.subscribe(tenantId, roomId, event -> enqueue(state, event));
+            state.subscription = coordination.subscribe(tenantId, roomId, event -> {
+                // Ephemeral events (typing / reactions / read receipts) are fanned out
+                // to every subscriber including the sender; suppress the sender's own
+                // echo so a client never receives its own typing/reaction/read back.
+                if (isEphemeral(event) && user.userId().equals(event.actorId())) {
+                    return;
+                }
+                enqueue(state, event);
+            });
         } catch (Exception exception) {
             throw new ProtocolException(ErrorCode.SERVICE_UNAVAILABLE, "Live coordination unavailable", exception);
         }
         sessions.put(session, state);
         coordination.touchPresence(tenantId, roomId, user.userId(), Duration.ofSeconds(45));
+        state.lastPresenceTouch = Instant.now();
         enqueue(state, new ServerEvent(2, UuidV7.next(), ServerEventType.CONNECTED, tenantId, roomId,
-                Instant.now(), correlationId, null, null, null, "Connected"));
+                Instant.now(), correlationId, null, null, null, "Connected", null, null, null));
     }
 
     public void handle(Session session, String json) {
@@ -74,7 +91,7 @@ public final class V2SessionManager implements AutoCloseable {
             if (event.protocolVersion() != 2 || event.type() == null || event.correlationId() == null) {
                 throw new ProtocolException(ErrorCode.INVALID_EVENT, "Unsupported or incomplete event");
             }
-            coordination.touchPresence(state.tenantId, state.roomId, state.user.userId(), Duration.ofSeconds(45));
+            touchPresenceThrottled(state);
             switch (event.type()) {
                 case CHAT -> messages.send(state.user, state.tenantId, state.roomId,
                         event.idempotencyKey(), event.content(), event.correlationId());
@@ -83,12 +100,42 @@ public final class V2SessionManager implements AutoCloseable {
                             .forEach(message -> enqueue(state, ServerEvent.chat(message, event.correlationId())));
                     enqueue(state, new ServerEvent(2, UuidV7.next(), ServerEventType.RESUME_COMPLETE,
                             state.tenantId, state.roomId, Instant.now(), event.correlationId(),
-                            null, null, null, "Resume complete"));
+                            null, null, null, "Resume complete", null, null, null));
                 }
                 case PING -> enqueue(state, new ServerEvent(2, UuidV7.next(), ServerEventType.PONG,
                         state.tenantId, state.roomId, Instant.now(), event.correlationId(),
-                        null, null, null, null));
-                case ACK -> { }
+                        null, null, null, null, null, null, null));
+                case TYPING -> {
+                    // Rate-limited and silently dropped when over the limit: a
+                    // typing indicator is best-effort, never a protocol violation.
+                    if (coordination.allow("typing-user", state.user.userId().toString(),
+                            5, Duration.ofSeconds(10))) {
+                        coordination.publish(ServerEvent.typing(state.tenantId, state.roomId,
+                                state.user.userId(), state.user.displayName(), event.correlationId()));
+                    }
+                }
+                case REACT -> {
+                    if (event.targetMessageId() == null) {
+                        throw new ProtocolException(ErrorCode.INVALID_MESSAGE,
+                                "Reaction requires targetMessageId");
+                    }
+                    ReactionValidator.requireValid(event.content());
+                    if (coordination.allow("reaction-user", state.user.userId().toString(),
+                            10, Duration.ofSeconds(10))) {
+                        coordination.publish(ServerEvent.reaction(state.tenantId, state.roomId,
+                                state.user.userId(), state.user.displayName(), event.targetMessageId(),
+                                event.content(), event.correlationId()));
+                    }
+                }
+                case ACK -> {
+                    // ACK with a read position becomes a read receipt for the room;
+                    // a bare ACK stays a no-op for backward compatibility.
+                    if (event.afterMessageId() != null) {
+                        coordination.publish(ServerEvent.read(state.tenantId, state.roomId,
+                                state.user.userId(), state.user.displayName(), event.afterMessageId(),
+                                event.correlationId()));
+                    }
+                }
             }
         } catch (ProtocolException exception) {
             span.recordException(exception);
@@ -129,6 +176,28 @@ public final class V2SessionManager implements AutoCloseable {
     public boolean allowRestRequest(AuthenticatedUser user) {
         return coordination.allow("rest-user", user.userId().toString(), 100, Duration.ofMinutes(1))
                 && coordination.allow("rest-tenant", user.tenantId().toString(), 5000, Duration.ofMinutes(1));
+    }
+
+    private static boolean isEphemeral(ServerEvent event) {
+        return event.type() == ServerEventType.TYPING
+                || event.type() == ServerEventType.REACTION
+                || event.type() == ServerEventType.READ;
+    }
+
+    /**
+     * Presence used to cost one Redis call per WebSocket event. A session's
+     * presence lease is 45s, so refreshing it at most once per throttle
+     * window (15s by default) is ample and cuts that Redis traffic sharply
+     * on busy sessions.
+     */
+    private void touchPresenceThrottled(SessionState state) {
+        Instant now = Instant.now();
+        Instant last = state.lastPresenceTouch;
+        if (last == null || Duration.between(last, now).compareTo(presenceThrottle) >= 0) {
+            coordination.touchPresence(state.tenantId, state.roomId, state.user.userId(),
+                    Duration.ofSeconds(45));
+            state.lastPresenceTouch = now;
+        }
     }
 
     private void enqueue(SessionState state, ServerEvent event) {
@@ -206,6 +275,7 @@ public final class V2SessionManager implements AutoCloseable {
         private boolean sending;
         private boolean closed;
         private int violations;
+        private volatile Instant lastPresenceTouch;
 
         private SessionState(Session session, AuthenticatedUser user, UUID tenantId, UUID roomId) {
             this.session = session;

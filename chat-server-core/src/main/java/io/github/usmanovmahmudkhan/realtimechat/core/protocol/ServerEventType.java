@@ -8,5 +8,8 @@ public enum ServerEventType {
     RATE_LIMITED,
     AUTHORIZATION_REVOKED,
     RESUME_COMPLETE,
-    PONG
+    PONG,
+    TYPING,
+    REACTION,
+    READ
 }

@@ -175,6 +175,59 @@ Reconnect/replay event:
 Delivery is at least once. Clients must deduplicate using `eventId` or
 `message.messageId`.
 
+Typing indicator (ephemeral, not persisted, rate-limited to 5 per 10s per
+user; the sender never receives its own indicator back):
+
+```json
+{
+  "protocolVersion": 2,
+  "type": "TYPING",
+  "correlationId": "request-125"
+}
+```
+
+The room receives:
+
+```json
+{
+  "protocolVersion": 2,
+  "type": "TYPING",
+  "actorId": "018f6b75-9200-7d00-a000-000000000002",
+  "actorDisplayName": "Test User"
+}
+```
+
+Message reaction (ephemeral, not persisted). `content` must be exactly one
+emoji from `👍 ❤️ 😂 🎉 😮 😢 🔥 👏 🙏`; anything else is rejected with
+`INVALID_MESSAGE`. Rate-limited to 10 per 10s per user:
+
+```json
+{
+  "protocolVersion": 2,
+  "type": "REACT",
+  "correlationId": "request-126",
+  "targetMessageId": "018f6b75-9200-7d00-a000-000000000001",
+  "content": "👍"
+}
+```
+
+The room receives a `REACTION` event with `actorId`, `actorDisplayName`,
+`targetMessageId`, and the emoji in `detail`.
+
+Read receipt (ephemeral, not persisted). Sending `ACK` with
+`afterMessageId` publishes a `READ` event for the room with
+`targetMessageId` set to the last message read; a bare `ACK` is still a
+no-op for backward compatibility:
+
+```json
+{
+  "protocolVersion": 2,
+  "type": "ACK",
+  "correlationId": "request-127",
+  "afterMessageId": "018f6b75-9200-7d00-a000-000000000001"
+}
+```
+
 ## Management API
 
 All endpoints require `Authorization: Bearer ...` and `tenantId` query
