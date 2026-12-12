@@ -8,6 +8,7 @@ import io.github.usmanovmahmudkhan.realtimechat.core.port.AccessRepository;
 import io.github.usmanovmahmudkhan.realtimechat.core.port.CoordinationService;
 import io.github.usmanovmahmudkhan.realtimechat.core.port.MessageRepository;
 import io.github.usmanovmahmudkhan.realtimechat.core.protocol.ErrorCode;
+import io.github.usmanovmahmudkhan.realtimechat.core.protocol.MessageContentValidator;
 import io.github.usmanovmahmudkhan.realtimechat.core.protocol.ProtocolException;
 import io.github.usmanovmahmudkhan.realtimechat.core.protocol.ServerEvent;
 import io.github.usmanovmahmudkhan.realtimechat.core.util.UuidV7;
@@ -39,10 +40,10 @@ public final class MessageCommandService {
     public DurableMessage send(AuthenticatedUser user, UUID tenantId, UUID roomId,
                                UUID idempotencyKey, String content, String correlationId) {
         requireTenant(user, tenantId);
-        if (idempotencyKey == null || content == null || content.isBlank()
-                || content.length() > maximumMessageLength) {
+        if (idempotencyKey == null) {
             throw new ProtocolException(ErrorCode.INVALID_MESSAGE, "Invalid chat message");
         }
+        MessageContentValidator.requireValid(content, maximumMessageLength);
         RoomAccess access = roomAccess(user, tenantId, roomId);
         if (!authorization.canSend(user, access)) {
             throw new ProtocolException(ErrorCode.UNAUTHORIZED, "Room send permission denied");

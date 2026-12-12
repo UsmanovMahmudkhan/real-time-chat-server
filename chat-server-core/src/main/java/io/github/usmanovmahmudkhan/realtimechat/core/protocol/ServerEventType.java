@@ -11,5 +11,9 @@ public enum ServerEventType {
     PONG,
     TYPING,
     REACTION,
-    READ
+    READ,
+    EDITED,
+    DELETED,
+    JOINED,
+    LEFT
 }

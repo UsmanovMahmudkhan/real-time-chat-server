@@ -6,5 +6,7 @@ public enum ClientEventType {
     ACK,
     PING,
     TYPING,
-    REACT
+    REACT,
+    EDIT,
+    DELETE
 }

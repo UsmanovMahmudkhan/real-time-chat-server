@@ -47,7 +47,8 @@ public final class ChatRuntime implements AutoCloseable {
         this.messages = new MessageCommandService(messageRepository, accessRepository, coordination,
                 new AuthorizationService(), config.maximumMessageLength(), config.historyPageSize());
         this.metrics = new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
-        this.sessions = new V2SessionManager(messages, coordination, metrics, config.outboundQueueSize());
+        this.sessions = new V2SessionManager(messages, coordination, metrics,
+                config.outboundQueueSize(), config.maximumMessageLength());
         this.outbox = new JdbcOutboxPublisher(database.dataSource(), coordination);
         this.retention = new JdbcRetentionService(database.dataSource());
         this.management = new JdbcManagementService(database.dataSource());
