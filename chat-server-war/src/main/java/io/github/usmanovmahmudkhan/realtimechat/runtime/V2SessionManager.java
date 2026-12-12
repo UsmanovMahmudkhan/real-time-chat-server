@@ -27,6 +27,7 @@ public final class V2SessionManager implements AutoCloseable {
     private final ProtocolCodec codec = new ProtocolCodec();
     private final ConcurrentHashMap<Session, SessionState> sessions = new ConcurrentHashMap<>();
     private final int maximumQueueSize;
+    private final int maximumMessageLength;
     private final Duration presenceThrottle;
     private final Counter delivered;
     private final Counter rejected;
@@ -34,16 +35,19 @@ public final class V2SessionManager implements AutoCloseable {
     private final Tracer tracer = GlobalOpenTelemetry.getTracer("real-time-chat-server");
 
     public V2SessionManager(MessageCommandService messages, CoordinationService coordination,
-                            PrometheusMeterRegistry metrics, int maximumQueueSize) {
-        this(messages, coordination, metrics, maximumQueueSize, Duration.ofSeconds(15));
+                            PrometheusMeterRegistry metrics, int maximumQueueSize,
+                            int maximumMessageLength) {
+        this(messages, coordination, metrics, maximumQueueSize, maximumMessageLength,
+                Duration.ofSeconds(15));
     }
 
     public V2SessionManager(MessageCommandService messages, CoordinationService coordination,
                             PrometheusMeterRegistry metrics, int maximumQueueSize,
-                            Duration presenceThrottle) {
+                            int maximumMessageLength, Duration presenceThrottle) {
         this.messages = messages;
         this.coordination = coordination;
         this.maximumQueueSize = maximumQueueSize;
+        this.maximumMessageLength = maximumMessageLength;
         this.presenceThrottle = presenceThrottle;
         this.delivered = Counter.builder("realtimechat_messages_delivered_total").register(metrics);
         this.rejected = Counter.builder("realtimechat_events_rejected_total").register(metrics);
@@ -79,6 +83,15 @@ public final class V2SessionManager implements AutoCloseable {
         state.lastPresenceTouch = Instant.now();
         enqueue(state, new ServerEvent(2, UuidV7.next(), ServerEventType.CONNECTED, tenantId, roomId,
                 Instant.now(), correlationId, null, null, null, "Connected", null, null, null));
+        // Best-effort presence announcement: a failed fan-out must not fail
+        // a join that already succeeded. The actor's own echo is suppressed
+        // by the subscription filter, so only other members see it.
+        try {
+            coordination.publish(ServerEvent.joined(tenantId, roomId, user.userId(),
+                    user.displayName(), correlationId));
+        } catch (RuntimeException ignored) {
+            // Join already succeeded; a missed JOINED is not a protocol error.
+        }
     }
 
     public void handle(Session session, String json) {
@@ -136,6 +149,34 @@ public final class V2SessionManager implements AutoCloseable {
                                 event.correlationId()));
                     }
                 }
+                case EDIT -> {
+                    if (event.targetMessageId() == null) {
+                        throw new ProtocolException(ErrorCode.INVALID_MESSAGE,
+                                "Edit requires targetMessageId");
+                    }
+                    MessageContentValidator.requireValid(event.content(), maximumMessageLength);
+                    // Rate-limited and silently dropped when over the limit, like
+                    // typing and reactions: an edit is best-effort, never a
+                    // protocol violation.
+                    if (coordination.allow("edit-user", state.user.userId().toString(),
+                            10, Duration.ofSeconds(10))) {
+                        coordination.publish(ServerEvent.edited(state.tenantId, state.roomId,
+                                state.user.userId(), state.user.displayName(), event.targetMessageId(),
+                                event.content(), event.correlationId()));
+                    }
+                }
+                case DELETE -> {
+                    if (event.targetMessageId() == null) {
+                        throw new ProtocolException(ErrorCode.INVALID_MESSAGE,
+                                "Delete requires targetMessageId");
+                    }
+                    if (coordination.allow("delete-user", state.user.userId().toString(),
+                            10, Duration.ofSeconds(10))) {
+                        coordination.publish(ServerEvent.deleted(state.tenantId, state.roomId,
+                                state.user.userId(), state.user.displayName(), event.targetMessageId(),
+                                event.correlationId()));
+                    }
+                }
             }
         } catch (ProtocolException exception) {
             span.recordException(exception);
@@ -164,11 +205,21 @@ public final class V2SessionManager implements AutoCloseable {
 
     public void leave(Session session) {
         SessionState state = sessions.remove(session);
-        if (state != null && state.subscription != null) {
+        if (state != null) {
+            // Best-effort presence announcement; disconnect cleanup must
+            // never fail because the fan-out is unavailable.
             try {
-                state.subscription.close();
-            } catch (Exception ignored) {
-                // Subscription cleanup is best effort during disconnect.
+                coordination.publish(ServerEvent.left(state.tenantId, state.roomId,
+                        state.user.userId(), state.user.displayName(), null));
+            } catch (RuntimeException ignored) {
+                // The session is gone either way.
+            }
+            if (state.subscription != null) {
+                try {
+                    state.subscription.close();
+                } catch (Exception ignored) {
+                    // Subscription cleanup is best effort during disconnect.
+                }
             }
         }
     }
@@ -181,7 +232,11 @@ public final class V2SessionManager implements AutoCloseable {
     private static boolean isEphemeral(ServerEvent event) {
         return event.type() == ServerEventType.TYPING
                 || event.type() == ServerEventType.REACTION
-                || event.type() == ServerEventType.READ;
+                || event.type() == ServerEventType.READ
+                || event.type() == ServerEventType.EDITED
+                || event.type() == ServerEventType.DELETED
+                || event.type() == ServerEventType.JOINED
+                || event.type() == ServerEventType.LEFT;
     }
 
     /**
@@ -201,6 +256,9 @@ public final class V2SessionManager implements AutoCloseable {
     }
 
     private void enqueue(SessionState state, ServerEvent event) {
+        // Encode outside the lock: JSON serialization is the slow part and
+        // need not hold the per-session lock while other threads enqueue.
+        String encoded = codec.encodeServer(event);
         synchronized (state) {
             if (state.closed || !state.session.isOpen()) {
                 return;
@@ -210,7 +268,7 @@ public final class V2SessionManager implements AutoCloseable {
                 close(state, CloseReason.CloseCodes.TRY_AGAIN_LATER, "Slow consumer");
                 return;
             }
-            state.queue.add(codec.encodeServer(event));
+            state.queue.add(encoded);
             if (!state.sending) {
                 state.sending = true;
                 sendNext(state);

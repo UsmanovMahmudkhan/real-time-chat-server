@@ -2,6 +2,25 @@
 
 All notable changes to this project will be documented in this file.
 
+## Unreleased - 2026-12-12
+
+- Added ephemeral message edits (`EDIT` / `EDITED`): `EDIT` with
+  `targetMessageId` and replacement `content` (non-blank, within the
+  configured maximum message length) publishes an `EDITED` event with the
+  new content in `detail`, rate-limited to 10 per 10s per user; invalid
+  edits are rejected with `INVALID_MESSAGE`.
+- Added ephemeral message deletes (`DELETE` / `DELETED`), rate-limited to
+  10 per 10s per user. Edits and deletes are provisional display signals
+  like reactions: they are not persisted and not ownership-checked.
+- Added ephemeral room presence announcements: joining publishes `JOINED`
+  and leaving publishes `LEFT` (both with `actorId`/`actorDisplayName`),
+  never echoed back to the actor; a failed fan-out never fails a join or
+  a disconnect.
+- Extracted the shared message-content rule into `MessageContentValidator`,
+  now used by both the durable send path and the ephemeral edit path.
+- `V2SessionManager` now encodes outbound events to JSON outside the
+  per-session lock, shortening lock hold time on busy sessions.
+
 ## Unreleased - 2026-12-11
 
 - Added ephemeral typing indicators (`TYPING` client event, `TYPING` server

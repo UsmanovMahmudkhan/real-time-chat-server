@@ -228,6 +228,42 @@ no-op for backward compatibility:
 }
 ```
 
+Message edit (ephemeral, not persisted, not ownership-checked). `EDIT`
+with `targetMessageId` and replacement `content` (same rules as a chat
+message: non-blank, within the configured maximum length) publishes an
+`EDITED` event carrying the new content in `detail`. Rate-limited to 10
+per 10s per user; an invalid edit is rejected with `INVALID_MESSAGE`:
+
+```json
+{
+  "protocolVersion": 2,
+  "type": "EDIT",
+  "correlationId": "request-128",
+  "targetMessageId": "018f6b75-9200-7d00-a000-000000000001",
+  "content": "fixed typo"
+}
+```
+
+Message delete (ephemeral, not persisted, not ownership-checked). `DELETE`
+with `targetMessageId` publishes a `DELETED` event; clients hide the
+target message locally. Rate-limited to 10 per 10s per user:
+
+```json
+{
+  "protocolVersion": 2,
+  "type": "DELETE",
+  "correlationId": "request-129",
+  "targetMessageId": "018f6b75-9200-7d00-a000-000000000001"
+}
+```
+
+Presence announcements (ephemeral, not persisted). Joining a room
+publishes a `JOINED` event and leaving publishes a `LEFT` event, each with
+`actorId` and `actorDisplayName`; the actor never receives their own
+announcement back. Edits, deletes, and presence announcements are
+provisional display signals like reactions — durable edit/delete history
+is not part of this protocol version.
+
 ## Management API
 
 All endpoints require `Authorization: Bearer ...` and `tenantId` query

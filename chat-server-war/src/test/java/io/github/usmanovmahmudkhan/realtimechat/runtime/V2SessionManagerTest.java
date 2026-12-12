@@ -154,8 +154,11 @@ class V2SessionManagerTest {
             fixture.manager.handle(fixture.session.session(),
                     "{\"protocolVersion\":2,\"type\":\"TYPING\",\"correlationId\":\"typing-1\"}");
 
-            assertEquals(1, fixture.coordination.published.size());
-            ServerEvent published = fixture.coordination.published.get(0);
+            List<ServerEvent> typing = fixture.coordination.published.stream()
+                    .filter(event -> event.type() == ServerEventType.TYPING)
+                    .toList();
+            assertEquals(1, typing.size());
+            ServerEvent published = typing.get(0);
             assertEquals(ServerEventType.TYPING, published.type());
             assertEquals(fixture.user.userId(), published.actorId());
             assertEquals("Test User", published.actorDisplayName());
@@ -176,7 +179,8 @@ class V2SessionManagerTest {
             fixture.manager.handle(fixture.session.session(),
                     "{\"protocolVersion\":2,\"type\":\"TYPING\",\"correlationId\":\"typing-1\"}");
 
-            assertTrue(fixture.coordination.published.isEmpty());
+            assertTrue(fixture.coordination.published.stream()
+                    .noneMatch(event -> event.type() == ServerEventType.TYPING));
             assertEquals(1, fixture.session.sentEvents().size());
             assertEquals(0.0, fixture.counter("realtimechat_events_rejected_total").count());
         }
@@ -194,8 +198,12 @@ class V2SessionManagerTest {
                      "targetMessageId":"%s","content":"👍"}
                     """.formatted(target));
 
-            assertEquals(1, fixture.coordination.published.size());
-            ServerEvent published = fixture.coordination.published.get(0);
+            assertEquals(1, fixture.coordination.published.stream()
+                    .filter(event -> event.type() == ServerEventType.REACTION)
+                    .count());
+            ServerEvent published = fixture.coordination.published.stream()
+                    .filter(event -> event.type() == ServerEventType.REACTION)
+                    .findFirst().orElseThrow();
             assertEquals(ServerEventType.REACTION, published.type());
             assertEquals(target, published.targetMessageId());
             assertEquals("👍", published.detail());
@@ -218,7 +226,8 @@ class V2SessionManagerTest {
                      "targetMessageId":"%s","content":"hello"}
                     """.formatted(UUID.randomUUID()));
 
-            assertTrue(fixture.coordination.published.isEmpty());
+            assertTrue(fixture.coordination.published.stream()
+                    .noneMatch(event -> event.type() == ServerEventType.REACTION));
             List<ServerEvent> errors = fixture.session.sentEvents().stream()
                     .filter(event -> event.type() == ServerEventType.ERROR)
                     .toList();
@@ -236,7 +245,8 @@ class V2SessionManagerTest {
             fixture.manager.handle(fixture.session.session(),
                     "{\"protocolVersion\":2,\"type\":\"REACT\",\"correlationId\":\"react-1\",\"content\":\"👍\"}");
 
-            assertTrue(fixture.coordination.published.isEmpty());
+            assertTrue(fixture.coordination.published.stream()
+                    .noneMatch(event -> event.type() == ServerEventType.REACTION));
             List<ServerEvent> errors = fixture.session.sentEvents().stream()
                     .filter(event -> event.type() == ServerEventType.ERROR)
                     .toList();
@@ -257,8 +267,12 @@ class V2SessionManagerTest {
                      "afterMessageId":"%s"}
                     """.formatted(after));
 
-            assertEquals(1, fixture.coordination.published.size());
-            ServerEvent published = fixture.coordination.published.get(0);
+            assertEquals(1, fixture.coordination.published.stream()
+                    .filter(event -> event.type() == ServerEventType.READ)
+                    .count());
+            ServerEvent published = fixture.coordination.published.stream()
+                    .filter(event -> event.type() == ServerEventType.READ)
+                    .findFirst().orElseThrow();
             assertEquals(ServerEventType.READ, published.type());
             assertEquals(after, published.targetMessageId());
             assertEquals(fixture.user.userId(), published.actorId());
@@ -276,8 +290,190 @@ class V2SessionManagerTest {
             fixture.manager.handle(fixture.session.session(),
                     "{\"protocolVersion\":2,\"type\":\"ACK\",\"correlationId\":\"ack-1\"}");
 
-            assertTrue(fixture.coordination.published.isEmpty());
+            assertTrue(fixture.coordination.published.stream()
+                    .noneMatch(event -> event.type() == ServerEventType.READ));
             assertEquals(1, fixture.session.sentEvents().size());
+        }
+    }
+
+    @Test
+    void joinPublishesJoinedAndSenderReceivesNoEcho() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+
+            assertEquals(1, fixture.coordination.published.size());
+            ServerEvent published = fixture.coordination.published.get(0);
+            assertEquals(ServerEventType.JOINED, published.type());
+            assertEquals(fixture.user.userId(), published.actorId());
+            assertEquals("Test User", published.actorDisplayName());
+            // The joiner never receives its own JOINED back.
+            assertEquals(1, fixture.session.sentEvents().size());
+            assertEquals(ServerEventType.CONNECTED, fixture.session.sentEvent(0).type());
+        }
+    }
+
+    @Test
+    void leavePublishesLeft() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+
+            fixture.manager.leave(fixture.session.session());
+
+            List<ServerEvent> left = fixture.coordination.published.stream()
+                    .filter(event -> event.type() == ServerEventType.LEFT)
+                    .toList();
+            assertEquals(1, left.size());
+            assertEquals(fixture.user.userId(), left.get(0).actorId());
+            assertEquals(1, fixture.coordination.unsubscribeCount);
+        }
+    }
+
+    @Test
+    void editWithValidContentPublishesEditedAndSenderReceivesNoEcho() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+            UUID target = UUID.randomUUID();
+
+            fixture.manager.handle(fixture.session.session(), """
+                    {"protocolVersion":2,"type":"EDIT","correlationId":"edit-1",
+                     "targetMessageId":"%s","content":"fixed typo"}
+                    """.formatted(target));
+
+            List<ServerEvent> edited = fixture.coordination.published.stream()
+                    .filter(event -> event.type() == ServerEventType.EDITED)
+                    .toList();
+            assertEquals(1, edited.size());
+            assertEquals(target, edited.get(0).targetMessageId());
+            assertEquals("fixed typo", edited.get(0).detail());
+            assertEquals(fixture.user.userId(), edited.get(0).actorId());
+            assertTrue(fixture.session.sentEvents().stream()
+                    .noneMatch(event -> event.type() == ServerEventType.EDITED));
+        }
+    }
+
+    @Test
+    void editWithoutTargetSendsError() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+
+            fixture.manager.handle(fixture.session.session(),
+                    "{\"protocolVersion\":2,\"type\":\"EDIT\",\"correlationId\":\"edit-1\",\"content\":\"x\"}");
+
+            assertTrue(fixture.coordination.published.stream()
+                    .noneMatch(event -> event.type() == ServerEventType.EDITED));
+            List<ServerEvent> errors = fixture.session.sentEvents().stream()
+                    .filter(event -> event.type() == ServerEventType.ERROR)
+                    .toList();
+            assertEquals(1, errors.size());
+            assertEquals(ErrorCode.INVALID_MESSAGE, errors.get(0).errorCode());
+        }
+    }
+
+    @Test
+    void editWithBlankOrOverlongContentSendsError() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+            UUID target = UUID.randomUUID();
+
+            fixture.manager.handle(fixture.session.session(), """
+                    {"protocolVersion":2,"type":"EDIT","correlationId":"edit-1",
+                     "targetMessageId":"%s","content":"   "}
+                    """.formatted(target));
+            fixture.manager.handle(fixture.session.session(), """
+                    {"protocolVersion":2,"type":"EDIT","correlationId":"edit-2",
+                     "targetMessageId":"%s","content":"%s"}
+                    """.formatted(target, "x".repeat(1001)));
+
+            assertTrue(fixture.coordination.published.stream()
+                    .noneMatch(event -> event.type() == ServerEventType.EDITED));
+            List<ServerEvent> errors = fixture.session.sentEvents().stream()
+                    .filter(event -> event.type() == ServerEventType.ERROR)
+                    .toList();
+            assertEquals(2, errors.size());
+            assertTrue(errors.stream().allMatch(event -> event.errorCode() == ErrorCode.INVALID_MESSAGE));
+        }
+    }
+
+    @Test
+    void editRateLimitedIsSilentlyDropped() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+            fixture.coordination.deniedDimensions.add("edit-user");
+
+            fixture.manager.handle(fixture.session.session(), """
+                    {"protocolVersion":2,"type":"EDIT","correlationId":"edit-1",
+                     "targetMessageId":"%s","content":"fixed typo"}
+                    """.formatted(UUID.randomUUID()));
+
+            assertTrue(fixture.coordination.published.stream()
+                    .noneMatch(event -> event.type() == ServerEventType.EDITED));
+            assertEquals(0.0, fixture.counter("realtimechat_events_rejected_total").count());
+        }
+    }
+
+    @Test
+    void deletePublishesDeletedAndSenderReceivesNoEcho() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+            UUID target = UUID.randomUUID();
+
+            fixture.manager.handle(fixture.session.session(), """
+                    {"protocolVersion":2,"type":"DELETE","correlationId":"delete-1",
+                     "targetMessageId":"%s"}
+                    """.formatted(target));
+
+            List<ServerEvent> deleted = fixture.coordination.published.stream()
+                    .filter(event -> event.type() == ServerEventType.DELETED)
+                    .toList();
+            assertEquals(1, deleted.size());
+            assertEquals(target, deleted.get(0).targetMessageId());
+            assertEquals(fixture.user.userId(), deleted.get(0).actorId());
+            assertTrue(fixture.session.sentEvents().stream()
+                    .noneMatch(event -> event.type() == ServerEventType.DELETED));
+        }
+    }
+
+    @Test
+    void deleteWithoutTargetSendsError() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+
+            fixture.manager.handle(fixture.session.session(),
+                    "{\"protocolVersion\":2,\"type\":\"DELETE\",\"correlationId\":\"delete-1\"}");
+
+            assertTrue(fixture.coordination.published.stream()
+                    .noneMatch(event -> event.type() == ServerEventType.DELETED));
+            List<ServerEvent> errors = fixture.session.sentEvents().stream()
+                    .filter(event -> event.type() == ServerEventType.ERROR)
+                    .toList();
+            assertEquals(1, errors.size());
+            assertEquals(ErrorCode.INVALID_MESSAGE, errors.get(0).errorCode());
+        }
+    }
+
+    @Test
+    void deleteRateLimitedIsSilentlyDropped() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+            fixture.coordination.deniedDimensions.add("delete-user");
+
+            fixture.manager.handle(fixture.session.session(), """
+                    {"protocolVersion":2,"type":"DELETE","correlationId":"delete-1",
+                     "targetMessageId":"%s"}
+                    """.formatted(UUID.randomUUID()));
+
+            assertTrue(fixture.coordination.published.stream()
+                    .noneMatch(event -> event.type() == ServerEventType.DELETED));
+            assertEquals(0.0, fixture.counter("realtimechat_events_rejected_total").count());
         }
     }
 
@@ -334,7 +530,7 @@ class V2SessionManagerTest {
             MessageCommandService commandService = new MessageCommandService(messages, access, coordination,
                     new AuthorizationService(), 1000, 100);
             this.manager = new V2SessionManager(commandService, coordination, metrics, maximumQueueSize,
-                    presenceThrottle);
+                    1000, presenceThrottle);
         }
 
         private DurableMessage message(String content) {

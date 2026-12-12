@@ -58,4 +58,45 @@ public record ServerEvent(
                 Instant.now(), correlationId, null, null, null, null,
                 actorId, actorDisplayName, targetMessageId);
     }
+
+    /**
+     * Ephemeral message edit. `detail` carries the replacement content.
+     * Never persisted and not ownership-checked: clients treat it as a
+     * provisional display update, exactly like reactions.
+     */
+    public static ServerEvent edited(UUID tenantId, UUID roomId, UUID actorId,
+                                     String actorDisplayName, UUID targetMessageId,
+                                     String content, String correlationId) {
+        return new ServerEvent(2, UuidV7.next(), ServerEventType.EDITED, tenantId, roomId,
+                Instant.now(), correlationId, null, null, null, content,
+                actorId, actorDisplayName, targetMessageId);
+    }
+
+    /**
+     * Ephemeral message deletion. Never persisted and not ownership-checked:
+     * clients hide the target message locally, exactly like reactions.
+     */
+    public static ServerEvent deleted(UUID tenantId, UUID roomId, UUID actorId,
+                                      String actorDisplayName, UUID targetMessageId,
+                                      String correlationId) {
+        return new ServerEvent(2, UuidV7.next(), ServerEventType.DELETED, tenantId, roomId,
+                Instant.now(), correlationId, null, null, null, null,
+                actorId, actorDisplayName, targetMessageId);
+    }
+
+    /** Ephemeral presence announcement: the actor joined the room. */
+    public static ServerEvent joined(UUID tenantId, UUID roomId, UUID actorId,
+                                     String actorDisplayName, String correlationId) {
+        return new ServerEvent(2, UuidV7.next(), ServerEventType.JOINED, tenantId, roomId,
+                Instant.now(), correlationId, null, null, null, null,
+                actorId, actorDisplayName, null);
+    }
+
+    /** Ephemeral presence announcement: the actor left the room. */
+    public static ServerEvent left(UUID tenantId, UUID roomId, UUID actorId,
+                                   String actorDisplayName, String correlationId) {
+        return new ServerEvent(2, UuidV7.next(), ServerEventType.LEFT, tenantId, roomId,
+                Instant.now(), correlationId, null, null, null, null,
+                actorId, actorDisplayName, null);
+    }
 }
