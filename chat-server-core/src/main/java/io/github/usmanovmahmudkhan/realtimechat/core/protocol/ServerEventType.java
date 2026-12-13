@@ -15,5 +15,10 @@ public enum ServerEventType {
     EDITED,
     DELETED,
     JOINED,
-    LEFT
+    LEFT,
+    TYPING_STOPPED,
+    PINNED,
+    UNPINNED,
+    STATUS_CHANGED,
+    DELIVERED
 }
