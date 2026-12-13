@@ -8,5 +8,10 @@ public enum ClientEventType {
     TYPING,
     REACT,
     EDIT,
-    DELETE
+    DELETE,
+    STOP_TYPING,
+    PIN,
+    UNPIN,
+    STATUS,
+    DELIVERED
 }

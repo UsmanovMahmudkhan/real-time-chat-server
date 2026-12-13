@@ -2,6 +2,31 @@
 
 All notable changes to this project will be documented in this file.
 
+## Unreleased - 2026-12-13
+
+- Added ephemeral message pins (`PIN` / `PINNED`, `UNPIN` / `UNPINNED`),
+  sharing a 10 per 10s per-user rate limit; a missing `targetMessageId` is
+  rejected with `INVALID_MESSAGE`. Pins are provisional display signals
+  like reactions: not persisted and not ownership-checked.
+- Added explicit stop-typing (`STOP_TYPING` / `TYPING_STOPPED`) so clients
+  can clear typing indicators immediately instead of waiting for a timeout;
+  it shares the typing rate-limit budget (5 per 10s per user).
+- Added ephemeral presence statuses (`STATUS` / `STATUS_CHANGED`) with a
+  strict allowlist (`ONLINE`, `AWAY`, `BUSY`, `DO_NOT_DISTURB`) enforced by
+  the new `PresenceStatusValidator`, rate-limited to 5 per 10s per user;
+  anything else is rejected with `INVALID_MESSAGE`.
+- Added ephemeral delivery receipts (`DELIVERED` with `afterMessageId`
+  publishes `DELIVERED`), distinct from read receipts (`READ`): delivered
+  means the device received it, read means it was seen. Rate-limited to
+  10 per 10s per user.
+- Refactored the rate-limited ephemeral paths in `V2SessionManager` onto one
+  shared `publishRateLimited` helper (the event is only built when it will
+  actually be published, so dropped events allocate nothing) and an
+  `EnumSet` for ephemeral-type checks; added the
+  `realtimechat_ephemeral_published_total` counter.
+- Events with a blank `correlationId` are now rejected as `INVALID_EVENT`
+  (previously only a missing one was).
+
 ## Unreleased - 2026-12-12
 
 - Added ephemeral message edits (`EDIT` / `EDITED`): `EDIT` with

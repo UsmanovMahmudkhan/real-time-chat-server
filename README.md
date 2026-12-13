@@ -264,6 +264,66 @@ announcement back. Edits, deletes, and presence announcements are
 provisional display signals like reactions — durable edit/delete history
 is not part of this protocol version.
 
+Stop-typing (ephemeral, not persisted). `STOP_TYPING` publishes a
+`TYPING_STOPPED` event so clients can clear a typing indicator immediately
+instead of waiting for a timeout. It shares the typing rate-limit budget
+(5 per 10s per user):
+
+```json
+{
+  "protocolVersion": 2,
+  "type": "STOP_TYPING",
+  "correlationId": "request-130"
+}
+```
+
+Message pins (ephemeral, not persisted, not ownership-checked). `PIN` with
+`targetMessageId` publishes `PINNED`; `UNPIN` publishes `UNPINNED`. Clients
+mark or clear the pinned state locally. Pin and unpin share a rate limit of
+10 per 10s per user; a missing target is rejected with `INVALID_MESSAGE`:
+
+```json
+{
+  "protocolVersion": 2,
+  "type": "PIN",
+  "correlationId": "request-131",
+  "targetMessageId": "018f6b75-9200-7d00-a000-000000000001"
+}
+```
+
+Presence status (ephemeral, not persisted). `STATUS` with `content` set to
+exactly one of `ONLINE`, `AWAY`, `BUSY`, or `DO_NOT_DISTURB` publishes a
+`STATUS_CHANGED` event carrying the status in `detail`; anything else is
+rejected with `INVALID_MESSAGE`. Rate-limited to 5 per 10s per user:
+
+```json
+{
+  "protocolVersion": 2,
+  "type": "STATUS",
+  "correlationId": "request-132",
+  "content": "AWAY"
+}
+```
+
+Delivery receipts (ephemeral, not persisted). `DELIVERED` with
+`afterMessageId` publishes a `DELIVERED` event with `targetMessageId` set
+to the last message the client's device received — distinct from `READ`,
+which means the message was seen. Rate-limited to 10 per 10s per user; a
+missing `afterMessageId` is rejected with `INVALID_MESSAGE`:
+
+```json
+{
+  "protocolVersion": 2,
+  "type": "DELIVERED",
+  "correlationId": "request-133",
+  "afterMessageId": "018f6b75-9200-7d00-a000-000000000001"
+}
+```
+
+Like the other ephemeral events, the sender never receives its own
+stop-typing, pin, status, or delivery event back, and over-limit events are
+silently dropped rather than treated as protocol violations.
+
 ## Management API
 
 All endpoints require `Authorization: Bearer ...` and `tenantId` query

@@ -477,6 +477,217 @@ class V2SessionManagerTest {
         }
     }
 
+
+    @Test
+    void stopTypingPublishesTypingStoppedAndSenderReceivesNoEcho() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+
+            fixture.manager.handle(fixture.session.session(),
+                    "{\"protocolVersion\":2,\"type\":\"STOP_TYPING\",\"correlationId\":\"stop-1\"}");
+
+            List<ServerEvent> stopped = fixture.coordination.published.stream()
+                    .filter(event -> event.type() == ServerEventType.TYPING_STOPPED)
+                    .toList();
+            assertEquals(1, stopped.size());
+            assertEquals(fixture.user.userId(), stopped.get(0).actorId());
+            assertEquals("Test User", stopped.get(0).actorDisplayName());
+            assertTrue(fixture.session.sentEvents().stream()
+                    .noneMatch(event -> event.type() == ServerEventType.TYPING_STOPPED));
+            assertEquals(1.0, fixture.counter("realtimechat_ephemeral_published_total").count());
+        }
+    }
+
+    @Test
+    void stopTypingRateLimitedIsSilentlyDropped() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+            fixture.coordination.deniedDimensions.add("typing-user");
+
+            fixture.manager.handle(fixture.session.session(),
+                    "{\"protocolVersion\":2,\"type\":\"STOP_TYPING\",\"correlationId\":\"stop-1\"}");
+
+            assertTrue(fixture.coordination.published.stream()
+                    .noneMatch(event -> event.type() == ServerEventType.TYPING_STOPPED));
+            assertEquals(0.0, fixture.counter("realtimechat_events_rejected_total").count());
+        }
+    }
+
+    @Test
+    void pinAndUnpinPublishPinnedAndUnpinned() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+            UUID target = UUID.randomUUID();
+
+            fixture.manager.handle(fixture.session.session(), """
+                    {"protocolVersion":2,"type":"PIN","correlationId":"pin-1",
+                     "targetMessageId":"%s"}
+                    """.formatted(target));
+            fixture.manager.handle(fixture.session.session(), """
+                    {"protocolVersion":2,"type":"UNPIN","correlationId":"unpin-1",
+                     "targetMessageId":"%s"}
+                    """.formatted(target));
+
+            List<ServerEvent> pinned = fixture.coordination.published.stream()
+                    .filter(event -> event.type() == ServerEventType.PINNED)
+                    .toList();
+            List<ServerEvent> unpinned = fixture.coordination.published.stream()
+                    .filter(event -> event.type() == ServerEventType.UNPINNED)
+                    .toList();
+            assertEquals(1, pinned.size());
+            assertEquals(target, pinned.get(0).targetMessageId());
+            assertEquals(fixture.user.userId(), pinned.get(0).actorId());
+            assertEquals(1, unpinned.size());
+            assertEquals(target, unpinned.get(0).targetMessageId());
+            assertTrue(fixture.session.sentEvents().stream()
+                    .noneMatch(event -> event.type() == ServerEventType.PINNED
+                            || event.type() == ServerEventType.UNPINNED));
+            assertEquals(2.0, fixture.counter("realtimechat_ephemeral_published_total").count());
+        }
+    }
+
+    @Test
+    void pinWithoutTargetSendsError() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+
+            fixture.manager.handle(fixture.session.session(),
+                    "{\"protocolVersion\":2,\"type\":\"PIN\",\"correlationId\":\"pin-1\"}");
+
+            assertTrue(fixture.coordination.published.stream()
+                    .noneMatch(event -> event.type() == ServerEventType.PINNED));
+            List<ServerEvent> errors = fixture.session.sentEvents().stream()
+                    .filter(event -> event.type() == ServerEventType.ERROR)
+                    .toList();
+            assertEquals(1, errors.size());
+            assertEquals(ErrorCode.INVALID_MESSAGE, errors.get(0).errorCode());
+        }
+    }
+
+    @Test
+    void pinRateLimitedIsSilentlyDropped() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+            fixture.coordination.deniedDimensions.add("pin-user");
+
+            fixture.manager.handle(fixture.session.session(), """
+                    {"protocolVersion":2,"type":"PIN","correlationId":"pin-1",
+                     "targetMessageId":"%s"}
+                    """.formatted(UUID.randomUUID()));
+
+            assertTrue(fixture.coordination.published.stream()
+                    .noneMatch(event -> event.type() == ServerEventType.PINNED));
+            assertEquals(0.0, fixture.counter("realtimechat_events_rejected_total").count());
+        }
+    }
+
+    @Test
+    void statusWithValidValuePublishesStatusChanged() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+
+            fixture.manager.handle(fixture.session.session(),
+                    "{\"protocolVersion\":2,\"type\":\"STATUS\",\"correlationId\":\"status-1\","
+                            + "\"content\":\"AWAY\"}");
+
+            List<ServerEvent> changed = fixture.coordination.published.stream()
+                    .filter(event -> event.type() == ServerEventType.STATUS_CHANGED)
+                    .toList();
+            assertEquals(1, changed.size());
+            assertEquals("AWAY", changed.get(0).detail());
+            assertEquals(fixture.user.userId(), changed.get(0).actorId());
+            assertTrue(fixture.session.sentEvents().stream()
+                    .noneMatch(event -> event.type() == ServerEventType.STATUS_CHANGED));
+        }
+    }
+
+    @Test
+    void statusWithInvalidValueSendsError() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+
+            fixture.manager.handle(fixture.session.session(),
+                    "{\"protocolVersion\":2,\"type\":\"STATUS\",\"correlationId\":\"status-1\","
+                            + "\"content\":\"in a meeting\"}");
+
+            assertTrue(fixture.coordination.published.stream()
+                    .noneMatch(event -> event.type() == ServerEventType.STATUS_CHANGED));
+            List<ServerEvent> errors = fixture.session.sentEvents().stream()
+                    .filter(event -> event.type() == ServerEventType.ERROR)
+                    .toList();
+            assertEquals(1, errors.size());
+            assertEquals(ErrorCode.INVALID_MESSAGE, errors.get(0).errorCode());
+        }
+    }
+
+    @Test
+    void deliveredWithAfterMessageIdPublishesDeliveryReceipt() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+            UUID after = UUID.randomUUID();
+
+            fixture.manager.handle(fixture.session.session(), """
+                    {"protocolVersion":2,"type":"DELIVERED","correlationId":"delivered-1",
+                     "afterMessageId":"%s"}
+                    """.formatted(after));
+
+            List<ServerEvent> delivered = fixture.coordination.published.stream()
+                    .filter(event -> event.type() == ServerEventType.DELIVERED)
+                    .toList();
+            assertEquals(1, delivered.size());
+            assertEquals(after, delivered.get(0).targetMessageId());
+            assertEquals(fixture.user.userId(), delivered.get(0).actorId());
+            assertTrue(fixture.session.sentEvents().stream()
+                    .noneMatch(event -> event.type() == ServerEventType.DELIVERED));
+        }
+    }
+
+    @Test
+    void deliveredWithoutAfterMessageIdSendsError() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+
+            fixture.manager.handle(fixture.session.session(),
+                    "{\"protocolVersion\":2,\"type\":\"DELIVERED\",\"correlationId\":\"delivered-1\"}");
+
+            assertTrue(fixture.coordination.published.stream()
+                    .noneMatch(event -> event.type() == ServerEventType.DELIVERED));
+            List<ServerEvent> errors = fixture.session.sentEvents().stream()
+                    .filter(event -> event.type() == ServerEventType.ERROR)
+                    .toList();
+            assertEquals(1, errors.size());
+            assertEquals(ErrorCode.INVALID_MESSAGE, errors.get(0).errorCode());
+        }
+    }
+
+    @Test
+    void blankCorrelationIdSendsError() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+
+            fixture.manager.handle(fixture.session.session(),
+                    "{\"protocolVersion\":2,\"type\":\"PING\",\"correlationId\":\"  \"}");
+
+            List<ServerEvent> errors = fixture.session.sentEvents().stream()
+                    .filter(event -> event.type() == ServerEventType.ERROR)
+                    .toList();
+            assertEquals(1, errors.size());
+            assertEquals(ErrorCode.INVALID_EVENT, errors.get(0).errorCode());
+            assertTrue(fixture.session.sentEvents().stream()
+                    .noneMatch(event -> event.type() == ServerEventType.PONG));
+        }
+    }
+
     @Test
     void presenceTouchHappensAgainAfterThrottleWindow() throws InterruptedException {
         try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE, Duration.ofMillis(50))) {

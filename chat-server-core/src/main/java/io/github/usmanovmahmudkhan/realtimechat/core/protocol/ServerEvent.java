@@ -99,4 +99,54 @@ public record ServerEvent(
                 Instant.now(), correlationId, null, null, null, null,
                 actorId, actorDisplayName, null);
     }
+
+    /** Ephemeral stop-typing signal: the actor stopped composing. Never persisted. */
+    public static ServerEvent typingStopped(UUID tenantId, UUID roomId, UUID actorId,
+                                            String actorDisplayName, String correlationId) {
+        return new ServerEvent(2, UuidV7.next(), ServerEventType.TYPING_STOPPED, tenantId, roomId,
+                Instant.now(), correlationId, null, null, null, null,
+                actorId, actorDisplayName, null);
+    }
+
+    /** Ephemeral pin: clients mark the target message as pinned. Never persisted. */
+    public static ServerEvent pinned(UUID tenantId, UUID roomId, UUID actorId,
+                                     String actorDisplayName, UUID targetMessageId,
+                                     String correlationId) {
+        return new ServerEvent(2, UuidV7.next(), ServerEventType.PINNED, tenantId, roomId,
+                Instant.now(), correlationId, null, null, null, null,
+                actorId, actorDisplayName, targetMessageId);
+    }
+
+    /** Ephemeral unpin: clients clear the pinned mark on the target message. */
+    public static ServerEvent unpinned(UUID tenantId, UUID roomId, UUID actorId,
+                                       String actorDisplayName, UUID targetMessageId,
+                                       String correlationId) {
+        return new ServerEvent(2, UuidV7.next(), ServerEventType.UNPINNED, tenantId, roomId,
+                Instant.now(), correlationId, null, null, null, null,
+                actorId, actorDisplayName, targetMessageId);
+    }
+
+    /**
+     * Ephemeral presence status change. `detail` carries one allowlisted
+     * status (see {@link PresenceStatusValidator}). Never persisted.
+     */
+    public static ServerEvent statusChanged(UUID tenantId, UUID roomId, UUID actorId,
+                                            String actorDisplayName, String status,
+                                            String correlationId) {
+        return new ServerEvent(2, UuidV7.next(), ServerEventType.STATUS_CHANGED, tenantId, roomId,
+                Instant.now(), correlationId, null, null, null, status,
+                actorId, actorDisplayName, null);
+    }
+
+    /**
+     * Ephemeral delivery receipt. `targetMessageId` is the last message the
+     * actor's client received; distinct from READ, which means it was seen.
+     */
+    public static ServerEvent delivered(UUID tenantId, UUID roomId, UUID actorId,
+                                        String actorDisplayName, UUID targetMessageId,
+                                        String correlationId) {
+        return new ServerEvent(2, UuidV7.next(), ServerEventType.DELIVERED, tenantId, roomId,
+                Instant.now(), correlationId, null, null, null, null,
+                actorId, actorDisplayName, targetMessageId);
+    }
 }

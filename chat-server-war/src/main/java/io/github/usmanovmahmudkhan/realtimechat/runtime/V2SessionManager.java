@@ -15,9 +15,11 @@ import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
+import java.util.EnumSet;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 import io.opentelemetry.api.GlobalOpenTelemetry;
 import io.opentelemetry.api.trace.Tracer;
 
@@ -32,6 +34,7 @@ public final class V2SessionManager implements AutoCloseable {
     private final Counter delivered;
     private final Counter rejected;
     private final Counter slowConsumers;
+    private final Counter ephemeralPublished;
     private final Tracer tracer = GlobalOpenTelemetry.getTracer("real-time-chat-server");
 
     public V2SessionManager(MessageCommandService messages, CoordinationService coordination,
@@ -52,6 +55,7 @@ public final class V2SessionManager implements AutoCloseable {
         this.delivered = Counter.builder("realtimechat_messages_delivered_total").register(metrics);
         this.rejected = Counter.builder("realtimechat_events_rejected_total").register(metrics);
         this.slowConsumers = Counter.builder("realtimechat_slow_consumers_total").register(metrics);
+        this.ephemeralPublished = Counter.builder("realtimechat_ephemeral_published_total").register(metrics);
         metrics.gauge("realtimechat_active_sessions", sessions, ConcurrentHashMap::size);
     }
 
@@ -101,7 +105,7 @@ public final class V2SessionManager implements AutoCloseable {
             span.setAttribute("chat.tenant_id", state.tenantId.toString());
             span.setAttribute("chat.room_id", state.roomId.toString());
             ClientEvent event = codec.decodeClient(json);
-            if (event.protocolVersion() != 2 || event.type() == null || event.correlationId() == null) {
+            if (event.protocolVersion() != 2 || event.type() == null || event.correlationId() == null || event.correlationId().isBlank()) {
                 throw new ProtocolException(ErrorCode.INVALID_EVENT, "Unsupported or incomplete event");
             }
             touchPresenceThrottled(state);
@@ -118,27 +122,19 @@ public final class V2SessionManager implements AutoCloseable {
                 case PING -> enqueue(state, new ServerEvent(2, UuidV7.next(), ServerEventType.PONG,
                         state.tenantId, state.roomId, Instant.now(), event.correlationId(),
                         null, null, null, null, null, null, null));
-                case TYPING -> {
-                    // Rate-limited and silently dropped when over the limit: a
-                    // typing indicator is best-effort, never a protocol violation.
-                    if (coordination.allow("typing-user", state.user.userId().toString(),
-                            5, Duration.ofSeconds(10))) {
-                        coordination.publish(ServerEvent.typing(state.tenantId, state.roomId,
+                case TYPING -> publishRateLimited(state, "typing-user", 5, () ->
+                        ServerEvent.typing(state.tenantId, state.roomId,
                                 state.user.userId(), state.user.displayName(), event.correlationId()));
-                    }
-                }
+                case STOP_TYPING -> publishRateLimited(state, "typing-user", 5, () ->
+                        ServerEvent.typingStopped(state.tenantId, state.roomId,
+                                state.user.userId(), state.user.displayName(), event.correlationId()));
                 case REACT -> {
-                    if (event.targetMessageId() == null) {
-                        throw new ProtocolException(ErrorCode.INVALID_MESSAGE,
-                                "Reaction requires targetMessageId");
-                    }
+                    requireTarget(event, "Reaction");
                     ReactionValidator.requireValid(event.content());
-                    if (coordination.allow("reaction-user", state.user.userId().toString(),
-                            10, Duration.ofSeconds(10))) {
-                        coordination.publish(ServerEvent.reaction(state.tenantId, state.roomId,
-                                state.user.userId(), state.user.displayName(), event.targetMessageId(),
-                                event.content(), event.correlationId()));
-                    }
+                    publishRateLimited(state, "reaction-user", 10, () ->
+                            ServerEvent.reaction(state.tenantId, state.roomId,
+                                    state.user.userId(), state.user.displayName(),
+                                    event.targetMessageId(), event.content(), event.correlationId()));
                 }
                 case ACK -> {
                     // ACK with a read position becomes a read receipt for the room;
@@ -149,33 +145,51 @@ public final class V2SessionManager implements AutoCloseable {
                                 event.correlationId()));
                     }
                 }
-                case EDIT -> {
-                    if (event.targetMessageId() == null) {
+                case DELIVERED -> {
+                    if (event.afterMessageId() == null) {
                         throw new ProtocolException(ErrorCode.INVALID_MESSAGE,
-                                "Edit requires targetMessageId");
+                                "Delivery receipt requires afterMessageId");
                     }
+                    publishRateLimited(state, "delivered-user", 10, () ->
+                            ServerEvent.delivered(state.tenantId, state.roomId,
+                                    state.user.userId(), state.user.displayName(),
+                                    event.afterMessageId(), event.correlationId()));
+                }
+                case EDIT -> {
+                    requireTarget(event, "Edit");
                     MessageContentValidator.requireValid(event.content(), maximumMessageLength);
-                    // Rate-limited and silently dropped when over the limit, like
-                    // typing and reactions: an edit is best-effort, never a
-                    // protocol violation.
-                    if (coordination.allow("edit-user", state.user.userId().toString(),
-                            10, Duration.ofSeconds(10))) {
-                        coordination.publish(ServerEvent.edited(state.tenantId, state.roomId,
-                                state.user.userId(), state.user.displayName(), event.targetMessageId(),
-                                event.content(), event.correlationId()));
-                    }
+                    publishRateLimited(state, "edit-user", 10, () ->
+                            ServerEvent.edited(state.tenantId, state.roomId,
+                                    state.user.userId(), state.user.displayName(),
+                                    event.targetMessageId(), event.content(), event.correlationId()));
                 }
                 case DELETE -> {
-                    if (event.targetMessageId() == null) {
-                        throw new ProtocolException(ErrorCode.INVALID_MESSAGE,
-                                "Delete requires targetMessageId");
-                    }
-                    if (coordination.allow("delete-user", state.user.userId().toString(),
-                            10, Duration.ofSeconds(10))) {
-                        coordination.publish(ServerEvent.deleted(state.tenantId, state.roomId,
-                                state.user.userId(), state.user.displayName(), event.targetMessageId(),
-                                event.correlationId()));
-                    }
+                    requireTarget(event, "Delete");
+                    publishRateLimited(state, "delete-user", 10, () ->
+                            ServerEvent.deleted(state.tenantId, state.roomId,
+                                    state.user.userId(), state.user.displayName(),
+                                    event.targetMessageId(), event.correlationId()));
+                }
+                case PIN -> {
+                    requireTarget(event, "Pin");
+                    publishRateLimited(state, "pin-user", 10, () ->
+                            ServerEvent.pinned(state.tenantId, state.roomId,
+                                    state.user.userId(), state.user.displayName(),
+                                    event.targetMessageId(), event.correlationId()));
+                }
+                case UNPIN -> {
+                    requireTarget(event, "Unpin");
+                    publishRateLimited(state, "pin-user", 10, () ->
+                            ServerEvent.unpinned(state.tenantId, state.roomId,
+                                    state.user.userId(), state.user.displayName(),
+                                    event.targetMessageId(), event.correlationId()));
+                }
+                case STATUS -> {
+                    PresenceStatusValidator.requireValid(event.content());
+                    publishRateLimited(state, "status-user", 5, () ->
+                            ServerEvent.statusChanged(state.tenantId, state.roomId,
+                                    state.user.userId(), state.user.displayName(),
+                                    event.content(), event.correlationId()));
                 }
             }
         } catch (ProtocolException exception) {
@@ -229,14 +243,38 @@ public final class V2SessionManager implements AutoCloseable {
                 && coordination.allow("rest-tenant", user.tenantId().toString(), 5000, Duration.ofMinutes(1));
     }
 
+    private static final EnumSet<ServerEventType> EPHEMERAL_TYPES = EnumSet.of(
+            ServerEventType.TYPING, ServerEventType.TYPING_STOPPED,
+            ServerEventType.REACTION, ServerEventType.READ, ServerEventType.DELIVERED,
+            ServerEventType.EDITED, ServerEventType.DELETED,
+            ServerEventType.PINNED, ServerEventType.UNPINNED,
+            ServerEventType.STATUS_CHANGED,
+            ServerEventType.JOINED, ServerEventType.LEFT);
+
     private static boolean isEphemeral(ServerEvent event) {
-        return event.type() == ServerEventType.TYPING
-                || event.type() == ServerEventType.REACTION
-                || event.type() == ServerEventType.READ
-                || event.type() == ServerEventType.EDITED
-                || event.type() == ServerEventType.DELETED
-                || event.type() == ServerEventType.JOINED
-                || event.type() == ServerEventType.LEFT;
+        return EPHEMERAL_TYPES.contains(event.type());
+    }
+
+    private static void requireTarget(ClientEvent event, String action) {
+        if (event.targetMessageId() == null) {
+            throw new ProtocolException(ErrorCode.INVALID_MESSAGE,
+                    action + " requires targetMessageId");
+        }
+    }
+
+    /**
+     * Shared path for rate-limited ephemeral events: over the limit the event
+     * is silently dropped (best-effort, never a protocol violation). The
+     * supplier runs only when the event will actually be published, so a
+     * dropped event costs no event-id/timestamp allocation.
+     */
+    private void publishRateLimited(SessionState state, String dimension, int limit,
+                                    Supplier<ServerEvent> event) {
+        if (coordination.allow(dimension, state.user.userId().toString(),
+                limit, Duration.ofSeconds(10))) {
+            coordination.publish(event.get());
+            ephemeralPublished.increment();
+        }
     }
 
     /**
