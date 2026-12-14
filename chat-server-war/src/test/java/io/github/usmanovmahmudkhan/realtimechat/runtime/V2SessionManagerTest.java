@@ -688,6 +688,165 @@ class V2SessionManagerTest {
         }
     }
 
+
+    @Test
+    void unreactWithValidEmojiPublishesReactionRemoved() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+            UUID target = UUID.randomUUID();
+            fixture.manager.handle(fixture.session.session(), """
+                    {"protocolVersion":2,"type":"UNREACT","correlationId":"unreact-1",
+                     "targetMessageId":"%s","content":"👍"}
+                    """.formatted(target));
+            List<ServerEvent> removed = fixture.coordination.published.stream()
+                    .filter(event -> event.type() == ServerEventType.REACTION_REMOVED).toList();
+            assertEquals(1, removed.size());
+            assertEquals(target, removed.get(0).targetMessageId());
+            assertEquals("👍", removed.get(0).detail());
+            assertEquals(fixture.user.userId(), removed.get(0).actorId());
+            assertTrue(fixture.session.sentEvents().stream()
+                    .noneMatch(event -> event.type() == ServerEventType.REACTION_REMOVED));
+        }
+    }
+
+    @Test
+    void unreactWithoutTargetOrInvalidEmojiSendsError() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+            fixture.manager.handle(fixture.session.session(),
+                    "{\"protocolVersion\":2,\"type\":\"UNREACT\",\"correlationId\":\"u1\",\"content\":\"👍\"}");
+            fixture.manager.handle(fixture.session.session(), """
+                    {"protocolVersion":2,"type":"UNREACT","correlationId":"u2",
+                     "targetMessageId":"%s","content":"hello"}
+                    """.formatted(UUID.randomUUID()));
+            assertTrue(fixture.coordination.published.stream()
+                    .noneMatch(event -> event.type() == ServerEventType.REACTION_REMOVED));
+            List<ServerEvent> errors = fixture.session.sentEvents().stream()
+                    .filter(event -> event.type() == ServerEventType.ERROR).toList();
+            assertEquals(2, errors.size());
+            assertTrue(errors.stream().allMatch(event -> event.errorCode() == ErrorCode.INVALID_MESSAGE));
+        }
+    }
+
+    @Test
+    void unreactRateLimitedIsSilentlyDropped() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+            fixture.coordination.deniedDimensions.add("reaction-user");
+            fixture.manager.handle(fixture.session.session(), """
+                    {"protocolVersion":2,"type":"UNREACT","correlationId":"u1",
+                     "targetMessageId":"%s","content":"👍"}
+                    """.formatted(UUID.randomUUID()));
+            assertTrue(fixture.coordination.published.stream()
+                    .noneMatch(event -> event.type() == ServerEventType.REACTION_REMOVED));
+            assertEquals(0.0, fixture.counter("realtimechat_events_rejected_total").count());
+        }
+    }
+
+    @Test
+    void raiseAndLowerHandPublishHandEvents() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+            fixture.manager.handle(fixture.session.session(),
+                    "{\"protocolVersion\":2,\"type\":\"RAISE_HAND\",\"correlationId\":\"hand-1\"}");
+            fixture.manager.handle(fixture.session.session(),
+                    "{\"protocolVersion\":2,\"type\":\"LOWER_HAND\",\"correlationId\":\"hand-2\"}");
+            assertEquals(1, fixture.coordination.published.stream()
+                    .filter(event -> event.type() == ServerEventType.HAND_RAISED).count());
+            assertEquals(1, fixture.coordination.published.stream()
+                    .filter(event -> event.type() == ServerEventType.HAND_LOWERED).count());
+            assertTrue(fixture.session.sentEvents().stream().noneMatch(event ->
+                    event.type() == ServerEventType.HAND_RAISED
+                            || event.type() == ServerEventType.HAND_LOWERED));
+            assertEquals(2.0, fixture.counter("realtimechat_ephemeral_published_total").count());
+        }
+    }
+
+    @Test
+    void raiseHandRateLimitedIsSilentlyDropped() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+            fixture.coordination.deniedDimensions.add("hand-user");
+            fixture.manager.handle(fixture.session.session(),
+                    "{\"protocolVersion\":2,\"type\":\"RAISE_HAND\",\"correlationId\":\"hand-1\"}");
+            assertTrue(fixture.coordination.published.stream()
+                    .noneMatch(event -> event.type() == ServerEventType.HAND_RAISED));
+            assertEquals(0.0, fixture.counter("realtimechat_events_rejected_total").count());
+        }
+    }
+
+    @Test
+    void muteAndUnmutePublishMuteEvents() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+            fixture.manager.handle(fixture.session.session(),
+                    "{\"protocolVersion\":2,\"type\":\"MUTE\",\"correlationId\":\"mute-1\"}");
+            fixture.manager.handle(fixture.session.session(),
+                    "{\"protocolVersion\":2,\"type\":\"UNMUTE\",\"correlationId\":\"mute-2\"}");
+            List<ServerEvent> muted = fixture.coordination.published.stream()
+                    .filter(event -> event.type() == ServerEventType.MUTED).toList();
+            assertEquals(1, muted.size());
+            assertEquals(fixture.user.userId(), muted.get(0).actorId());
+            assertEquals(1, fixture.coordination.published.stream()
+                    .filter(event -> event.type() == ServerEventType.UNMUTED).count());
+            assertTrue(fixture.session.sentEvents().stream().noneMatch(event ->
+                    event.type() == ServerEventType.MUTED || event.type() == ServerEventType.UNMUTED));
+        }
+    }
+
+    @Test
+    void muteRateLimitedIsSilentlyDropped() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+            fixture.coordination.deniedDimensions.add("mute-user");
+            fixture.manager.handle(fixture.session.session(),
+                    "{\"protocolVersion\":2,\"type\":\"MUTE\",\"correlationId\":\"mute-1\"}");
+            assertTrue(fixture.coordination.published.stream()
+                    .noneMatch(event -> event.type() == ServerEventType.MUTED));
+            assertEquals(0.0, fixture.counter("realtimechat_events_rejected_total").count());
+        }
+    }
+
+    @Test
+    void ackReadReceiptRateLimitedIsSilentlyDropped() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+            fixture.coordination.deniedDimensions.add("read-user");
+            fixture.manager.handle(fixture.session.session(), """
+                    {"protocolVersion":2,"type":"ACK","correlationId":"ack-1",
+                     "afterMessageId":"%s"}
+                    """.formatted(UUID.randomUUID()));
+            assertTrue(fixture.coordination.published.stream()
+                    .noneMatch(event -> event.type() == ServerEventType.READ));
+            assertEquals(0.0, fixture.counter("realtimechat_events_rejected_total").count());
+        }
+    }
+
+    @Test
+    void overlongCorrelationIdSendsError() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+            fixture.manager.handle(fixture.session.session(),
+                    "{\"protocolVersion\":2,\"type\":\"PING\",\"correlationId\":\""
+                            + "x".repeat(129) + "\"}");
+            List<ServerEvent> errors = fixture.session.sentEvents().stream()
+                    .filter(event -> event.type() == ServerEventType.ERROR).toList();
+            assertEquals(1, errors.size());
+            assertEquals(ErrorCode.INVALID_EVENT, errors.get(0).errorCode());
+            assertTrue(fixture.session.sentEvents().stream()
+                    .noneMatch(event -> event.type() == ServerEventType.PONG));
+        }
+    }
+
     @Test
     void presenceTouchHappensAgainAfterThrottleWindow() throws InterruptedException {
         try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE, Duration.ofMillis(50))) {

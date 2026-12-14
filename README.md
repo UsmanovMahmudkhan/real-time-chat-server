@@ -320,9 +320,52 @@ missing `afterMessageId` is rejected with `INVALID_MESSAGE`:
 }
 ```
 
+Reaction removal (ephemeral, not persisted). `UNREACT` with
+`targetMessageId` and the emoji to remove in `content` (same nine-emoji
+allowlist as `REACT`) publishes a `REACTION_REMOVED` event; it shares the
+reaction rate-limit budget (10 per 10s per user):
+
+```json
+{
+  "protocolVersion": 2,
+  "type": "UNREACT",
+  "correlationId": "request-134",
+  "targetMessageId": "018f6b75-9200-7d00-a000-000000000001",
+  "content": "👍"
+}
+```
+
+Raise/lower hand (ephemeral, not persisted). `RAISE_HAND` publishes
+`HAND_RAISED` and `LOWER_HAND` publishes `HAND_LOWERED`, for moderated
+rooms where participants request the floor. They share a rate limit of
+5 per 10s per user:
+
+```json
+{
+  "protocolVersion": 2,
+  "type": "RAISE_HAND",
+  "correlationId": "request-135"
+}
+```
+
+Room mute (ephemeral, not persisted). `MUTE` publishes `MUTED` and
+`UNMUTE` publishes `UNMUTED` so other clients can show who has muted
+room notifications. They share a rate limit of 5 per 10s per user:
+
+```json
+{
+  "protocolVersion": 2,
+  "type": "MUTE",
+  "correlationId": "request-136"
+}
+```
+
 Like the other ephemeral events, the sender never receives its own
-stop-typing, pin, status, or delivery event back, and over-limit events are
-silently dropped rather than treated as protocol violations.
+stop-typing, pin, status, delivery, reaction-removal, hand, or mute event
+back, and over-limit events are silently dropped rather than treated as
+protocol violations. Read receipts (`ACK` with `afterMessageId`) are
+rate-limited to 10 per 10s per user, and `correlationId` must be at most
+128 characters.
 
 ## Management API
 

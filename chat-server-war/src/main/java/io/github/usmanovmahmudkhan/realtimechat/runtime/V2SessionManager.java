@@ -105,7 +105,8 @@ public final class V2SessionManager implements AutoCloseable {
             span.setAttribute("chat.tenant_id", state.tenantId.toString());
             span.setAttribute("chat.room_id", state.roomId.toString());
             ClientEvent event = codec.decodeClient(json);
-            if (event.protocolVersion() != 2 || event.type() == null || event.correlationId() == null || event.correlationId().isBlank()) {
+            if (event.protocolVersion() != 2 || event.type() == null || event.correlationId() == null
+                    || event.correlationId().isBlank() || event.correlationId().length() > 128) {
                 throw new ProtocolException(ErrorCode.INVALID_EVENT, "Unsupported or incomplete event");
             }
             touchPresenceThrottled(state);
@@ -138,11 +139,14 @@ public final class V2SessionManager implements AutoCloseable {
                 }
                 case ACK -> {
                     // ACK with a read position becomes a read receipt for the room;
-                    // a bare ACK stays a no-op for backward compatibility.
+                    // a bare ACK stays a no-op for backward compatibility. Read
+                    // receipts go through the same rate-limited path as every
+                    // other ephemeral event (they were previously unlimited).
                     if (event.afterMessageId() != null) {
-                        coordination.publish(ServerEvent.read(state.tenantId, state.roomId,
-                                state.user.userId(), state.user.displayName(), event.afterMessageId(),
-                                event.correlationId()));
+                        publishRateLimited(state, "read-user", 10, () ->
+                                ServerEvent.read(state.tenantId, state.roomId,
+                                        state.user.userId(), state.user.displayName(),
+                                        event.afterMessageId(), event.correlationId()));
                     }
                 }
                 case DELIVERED -> {
@@ -191,6 +195,26 @@ public final class V2SessionManager implements AutoCloseable {
                                     state.user.userId(), state.user.displayName(),
                                     event.content(), event.correlationId()));
                 }
+                case UNREACT -> {
+                    requireTarget(event, "Reaction removal");
+                    ReactionValidator.requireValid(event.content());
+                    publishRateLimited(state, "reaction-user", 10, () ->
+                            ServerEvent.reactionRemoved(state.tenantId, state.roomId,
+                                    state.user.userId(), state.user.displayName(),
+                                    event.targetMessageId(), event.content(), event.correlationId()));
+                }
+                case RAISE_HAND -> publishRateLimited(state, "hand-user", 5, () ->
+                        ServerEvent.handRaised(state.tenantId, state.roomId,
+                                state.user.userId(), state.user.displayName(), event.correlationId()));
+                case LOWER_HAND -> publishRateLimited(state, "hand-user", 5, () ->
+                        ServerEvent.handLowered(state.tenantId, state.roomId,
+                                state.user.userId(), state.user.displayName(), event.correlationId()));
+                case MUTE -> publishRateLimited(state, "mute-user", 5, () ->
+                        ServerEvent.muted(state.tenantId, state.roomId,
+                                state.user.userId(), state.user.displayName(), event.correlationId()));
+                case UNMUTE -> publishRateLimited(state, "mute-user", 5, () ->
+                        ServerEvent.unmuted(state.tenantId, state.roomId,
+                                state.user.userId(), state.user.displayName(), event.correlationId()));
             }
         } catch (ProtocolException exception) {
             span.recordException(exception);
@@ -248,7 +272,9 @@ public final class V2SessionManager implements AutoCloseable {
             ServerEventType.REACTION, ServerEventType.READ, ServerEventType.DELIVERED,
             ServerEventType.EDITED, ServerEventType.DELETED,
             ServerEventType.PINNED, ServerEventType.UNPINNED,
-            ServerEventType.STATUS_CHANGED,
+            ServerEventType.STATUS_CHANGED, ServerEventType.REACTION_REMOVED,
+            ServerEventType.HAND_RAISED, ServerEventType.HAND_LOWERED,
+            ServerEventType.MUTED, ServerEventType.UNMUTED,
             ServerEventType.JOINED, ServerEventType.LEFT);
 
     private static boolean isEphemeral(ServerEvent event) {
