@@ -20,5 +20,10 @@ public enum ServerEventType {
     PINNED,
     UNPINNED,
     STATUS_CHANGED,
-    DELIVERED
+    DELIVERED,
+    REACTION_REMOVED,
+    HAND_RAISED,
+    HAND_LOWERED,
+    MUTED,
+    UNMUTED
 }

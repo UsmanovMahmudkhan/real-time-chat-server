@@ -13,5 +13,10 @@ public enum ClientEventType {
     PIN,
     UNPIN,
     STATUS,
-    DELIVERED
+    DELIVERED,
+    UNREACT,
+    RAISE_HAND,
+    LOWER_HAND,
+    MUTE,
+    UNMUTE
 }

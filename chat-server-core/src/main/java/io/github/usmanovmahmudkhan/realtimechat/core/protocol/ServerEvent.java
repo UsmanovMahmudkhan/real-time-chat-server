@@ -149,4 +149,45 @@ public record ServerEvent(
                 Instant.now(), correlationId, null, null, null, null,
                 actorId, actorDisplayName, targetMessageId);
     }
+
+    /** Ephemeral reaction removal. `detail` carries the emoji being removed. Never persisted. */
+    public static ServerEvent reactionRemoved(UUID tenantId, UUID roomId, UUID actorId,
+                                              String actorDisplayName, UUID targetMessageId,
+                                              String emoji, String correlationId) {
+        return new ServerEvent(2, UuidV7.next(), ServerEventType.REACTION_REMOVED, tenantId, roomId,
+                Instant.now(), correlationId, null, null, null, emoji,
+                actorId, actorDisplayName, targetMessageId);
+    }
+
+    /** Ephemeral raise-hand signal for moderated rooms. Never persisted. */
+    public static ServerEvent handRaised(UUID tenantId, UUID roomId, UUID actorId,
+                                         String actorDisplayName, String correlationId) {
+        return new ServerEvent(2, UuidV7.next(), ServerEventType.HAND_RAISED, tenantId, roomId,
+                Instant.now(), correlationId, null, null, null, null,
+                actorId, actorDisplayName, null);
+    }
+
+    /** Ephemeral lower-hand signal: the actor no longer wants the floor. Never persisted. */
+    public static ServerEvent handLowered(UUID tenantId, UUID roomId, UUID actorId,
+                                          String actorDisplayName, String correlationId) {
+        return new ServerEvent(2, UuidV7.next(), ServerEventType.HAND_LOWERED, tenantId, roomId,
+                Instant.now(), correlationId, null, null, null, null,
+                actorId, actorDisplayName, null);
+    }
+
+    /** Ephemeral mute signal: the actor muted room notifications. Never persisted. */
+    public static ServerEvent muted(UUID tenantId, UUID roomId, UUID actorId,
+                                    String actorDisplayName, String correlationId) {
+        return new ServerEvent(2, UuidV7.next(), ServerEventType.MUTED, tenantId, roomId,
+                Instant.now(), correlationId, null, null, null, null,
+                actorId, actorDisplayName, null);
+    }
+
+    /** Ephemeral unmute signal: the actor re-enabled room notifications. Never persisted. */
+    public static ServerEvent unmuted(UUID tenantId, UUID roomId, UUID actorId,
+                                      String actorDisplayName, String correlationId) {
+        return new ServerEvent(2, UuidV7.next(), ServerEventType.UNMUTED, tenantId, roomId,
+                Instant.now(), correlationId, null, null, null, null,
+                actorId, actorDisplayName, null);
+    }
 }

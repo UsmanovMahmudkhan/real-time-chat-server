@@ -2,6 +2,24 @@
 
 All notable changes to this project will be documented in this file.
 
+## Unreleased - 2026-12-14
+
+- Added ephemeral reaction removal (`UNREACT` / `REACTION_REMOVED`) with
+  the same nine-emoji allowlist and shared 10 per 10s per-user reaction
+  rate limit as `REACT`; a missing target or invalid emoji is rejected
+  with `INVALID_MESSAGE`.
+- Added ephemeral raise/lower hand (`RAISE_HAND` / `HAND_RAISED`,
+  `LOWER_HAND` / `HAND_LOWERED`) for moderated rooms, sharing a 5 per 10s
+  per-user rate limit.
+- Added ephemeral room mute signals (`MUTE` / `MUTED`, `UNMUTE` /
+  `UNMUTED`), sharing a 5 per 10s per-user rate limit.
+- Read receipts (`ACK` with `afterMessageId`) now go through the shared
+  rate-limited ephemeral path (10 per 10s per user, counted in
+  `realtimechat_ephemeral_published_total`); they were previously the only
+  unlimited ephemeral publish.
+- Events with a `correlationId` longer than 128 characters are now
+  rejected as `INVALID_EVENT`.
+
 ## Unreleased - 2026-12-13
 
 - Added ephemeral message pins (`PIN` / `PINNED`, `UNPIN` / `UNPINNED`),
