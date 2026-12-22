@@ -848,6 +848,135 @@ class V2SessionManagerTest {
     }
 
     @Test
+    void bookmarkAndUnbookmarkPublishBookmarkEvents() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+            UUID target = UUID.randomUUID();
+            fixture.manager.handle(fixture.session.session(), """
+                    {"protocolVersion":2,"type":"BOOKMARK","correlationId":"bm-1",
+                     "targetMessageId":"%s"}
+                    """.formatted(target));
+            fixture.manager.handle(fixture.session.session(), """
+                    {"protocolVersion":2,"type":"UNBOOKMARK","correlationId":"bm-2",
+                     "targetMessageId":"%s"}
+                    """.formatted(target));
+            List<ServerEvent> bookmarked = fixture.coordination.published.stream()
+                    .filter(event -> event.type() == ServerEventType.BOOKMARKED).toList();
+            assertEquals(1, bookmarked.size());
+            assertEquals(target, bookmarked.get(0).targetMessageId());
+            assertEquals(fixture.user.userId(), bookmarked.get(0).actorId());
+            assertEquals(1, fixture.coordination.published.stream()
+                    .filter(event -> event.type() == ServerEventType.UNBOOKMARKED).count());
+            assertTrue(fixture.session.sentEvents().stream().noneMatch(event ->
+                    event.type() == ServerEventType.BOOKMARKED
+                            || event.type() == ServerEventType.UNBOOKMARKED));
+        }
+    }
+
+    @Test
+    void bookmarkWithoutTargetSendsErrorAndRateLimitedIsDropped() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+            fixture.manager.handle(fixture.session.session(),
+                    "{\"protocolVersion\":2,\"type\":\"BOOKMARK\",\"correlationId\":\"bm-1\"}");
+            fixture.coordination.deniedDimensions.add("bookmark-user");
+            fixture.manager.handle(fixture.session.session(), """
+                    {"protocolVersion":2,"type":"BOOKMARK","correlationId":"bm-2",
+                     "targetMessageId":"%s"}
+                    """.formatted(UUID.randomUUID()));
+            assertTrue(fixture.coordination.published.stream()
+                    .noneMatch(event -> event.type() == ServerEventType.BOOKMARKED));
+            List<ServerEvent> errors = fixture.session.sentEvents().stream()
+                    .filter(event -> event.type() == ServerEventType.ERROR).toList();
+            assertEquals(1, errors.size());
+            assertEquals(ErrorCode.INVALID_MESSAGE, errors.get(0).errorCode());
+        }
+    }
+
+    @Test
+    void nudgePublishesNudgedAndRateLimitedIsDropped() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+            fixture.manager.handle(fixture.session.session(),
+                    "{\"protocolVersion\":2,\"type\":\"NUDGE\",\"correlationId\":\"nudge-1\"}");
+            List<ServerEvent> nudged = fixture.coordination.published.stream()
+                    .filter(event -> event.type() == ServerEventType.NUDGED).toList();
+            assertEquals(1, nudged.size());
+            assertEquals(fixture.user.userId(), nudged.get(0).actorId());
+            assertTrue(fixture.session.sentEvents().stream()
+                    .noneMatch(event -> event.type() == ServerEventType.NUDGED));
+            fixture.coordination.deniedDimensions.add("nudge-user");
+            fixture.manager.handle(fixture.session.session(),
+                    "{\"protocolVersion\":2,\"type\":\"NUDGE\",\"correlationId\":\"nudge-2\"}");
+            assertEquals(1, fixture.coordination.published.stream()
+                    .filter(event -> event.type() == ServerEventType.NUDGED).count());
+            assertEquals(0.0, fixture.counter("realtimechat_events_rejected_total").count());
+        }
+    }
+
+    @Test
+    void voteWithValidOptionPublishesVoted() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+            UUID target = UUID.randomUUID();
+            fixture.manager.handle(fixture.session.session(), """
+                    {"protocolVersion":2,"type":"VOTE","correlationId":"vote-1",
+                     "targetMessageId":"%s","content":"C"}
+                    """.formatted(target));
+            List<ServerEvent> voted = fixture.coordination.published.stream()
+                    .filter(event -> event.type() == ServerEventType.VOTED).toList();
+            assertEquals(1, voted.size());
+            assertEquals(target, voted.get(0).targetMessageId());
+            assertEquals("C", voted.get(0).detail());
+            assertTrue(fixture.session.sentEvents().stream()
+                    .noneMatch(event -> event.type() == ServerEventType.VOTED));
+        }
+    }
+
+    @Test
+    void voteWithoutTargetOrInvalidOptionSendsErrorAndRateLimitedIsDropped() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+            fixture.manager.handle(fixture.session.session(),
+                    "{\"protocolVersion\":2,\"type\":\"VOTE\",\"correlationId\":\"v1\",\"content\":\"A\"}");
+            fixture.manager.handle(fixture.session.session(), """
+                    {"protocolVersion":2,"type":"VOTE","correlationId":"v2",
+                     "targetMessageId":"%s","content":"yes"}
+                    """.formatted(UUID.randomUUID()));
+            fixture.coordination.deniedDimensions.add("vote-user");
+            fixture.manager.handle(fixture.session.session(), """
+                    {"protocolVersion":2,"type":"VOTE","correlationId":"v3",
+                     "targetMessageId":"%s","content":"B"}
+                    """.formatted(UUID.randomUUID()));
+            assertTrue(fixture.coordination.published.stream()
+                    .noneMatch(event -> event.type() == ServerEventType.VOTED));
+            List<ServerEvent> errors = fixture.session.sentEvents().stream()
+                    .filter(event -> event.type() == ServerEventType.ERROR).toList();
+            assertEquals(2, errors.size());
+            assertTrue(errors.stream().allMatch(event -> event.errorCode() == ErrorCode.INVALID_MESSAGE));
+        }
+    }
+
+    @Test
+    void pingRateLimitedIsSilentlyDropped() {
+        try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE)) {
+            fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,
+                    "open-1");
+            fixture.coordination.deniedDimensions.add("ping-user");
+            fixture.manager.handle(fixture.session.session(),
+                    "{\"protocolVersion\":2,\"type\":\"PING\",\"correlationId\":\"ping-1\"}");
+            assertTrue(fixture.session.sentEvents().stream()
+                    .noneMatch(event -> event.type() == ServerEventType.PONG));
+            assertEquals(0.0, fixture.counter("realtimechat_events_rejected_total").count());
+        }
+    }
+
+    @Test
     void presenceTouchHappensAgainAfterThrottleWindow() throws InterruptedException {
         try (TestFixture fixture = new TestFixture(10, SendMode.COMPLETE, Duration.ofMillis(50))) {
             fixture.manager.join(fixture.session.session(), fixture.user, fixture.tenantId, fixture.roomId,

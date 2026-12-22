@@ -18,5 +18,9 @@ public enum ClientEventType {
     RAISE_HAND,
     LOWER_HAND,
     MUTE,
-    UNMUTE
+    UNMUTE,
+    BOOKMARK,
+    UNBOOKMARK,
+    NUDGE,
+    VOTE
 }

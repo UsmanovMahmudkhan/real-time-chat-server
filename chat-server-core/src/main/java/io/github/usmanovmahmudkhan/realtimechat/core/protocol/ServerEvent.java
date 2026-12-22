@@ -190,4 +190,43 @@ public record ServerEvent(
                 Instant.now(), correlationId, null, null, null, null,
                 actorId, actorDisplayName, null);
     }
+
+    /** Ephemeral bookmark: clients mark the target message as saved. Never persisted. */
+    public static ServerEvent bookmarked(UUID tenantId, UUID roomId, UUID actorId,
+                                         String actorDisplayName, UUID targetMessageId,
+                                         String correlationId) {
+        return new ServerEvent(2, UuidV7.next(), ServerEventType.BOOKMARKED, tenantId, roomId,
+                Instant.now(), correlationId, null, null, null, null,
+                actorId, actorDisplayName, targetMessageId);
+    }
+
+    /** Ephemeral unbookmark: clients clear the saved mark on the target message. */
+    public static ServerEvent unbookmarked(UUID tenantId, UUID roomId, UUID actorId,
+                                           String actorDisplayName, UUID targetMessageId,
+                                           String correlationId) {
+        return new ServerEvent(2, UuidV7.next(), ServerEventType.UNBOOKMARKED, tenantId, roomId,
+                Instant.now(), correlationId, null, null, null, null,
+                actorId, actorDisplayName, targetMessageId);
+    }
+
+    /** Ephemeral nudge: the actor asks the room for attention. Never persisted. */
+    public static ServerEvent nudged(UUID tenantId, UUID roomId, UUID actorId,
+                                     String actorDisplayName, String correlationId) {
+        return new ServerEvent(2, UuidV7.next(), ServerEventType.NUDGED, tenantId, roomId,
+                Instant.now(), correlationId, null, null, null, null,
+                actorId, actorDisplayName, null);
+    }
+
+    /**
+     * Ephemeral poll vote. `targetMessageId` is the poll message and `detail`
+     * carries one allowlisted option (see {@link PollOptionValidator}).
+     * Never persisted: clients tally votes locally.
+     */
+    public static ServerEvent voted(UUID tenantId, UUID roomId, UUID actorId,
+                                    String actorDisplayName, UUID targetMessageId,
+                                    String option, String correlationId) {
+        return new ServerEvent(2, UuidV7.next(), ServerEventType.VOTED, tenantId, roomId,
+                Instant.now(), correlationId, null, null, null, option,
+                actorId, actorDisplayName, targetMessageId);
+    }
 }

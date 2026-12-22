@@ -25,5 +25,9 @@ public enum ServerEventType {
     HAND_RAISED,
     HAND_LOWERED,
     MUTED,
-    UNMUTED
+    UNMUTED,
+    BOOKMARKED,
+    UNBOOKMARKED,
+    NUDGED,
+    VOTED
 }
