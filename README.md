@@ -360,12 +360,57 @@ room notifications. They share a rate limit of 5 per 10s per user:
 }
 ```
 
+Message bookmarks (ephemeral, not persisted, not ownership-checked).
+`BOOKMARK` with `targetMessageId` publishes `BOOKMARKED`; `UNBOOKMARK`
+publishes `UNBOOKMARKED`. Clients mark or clear the saved state locally.
+Bookmark and unbookmark share a rate limit of 10 per 10s per user; a
+missing target is rejected with `INVALID_MESSAGE`:
+
+```json
+{
+  "protocolVersion": 2,
+  "type": "BOOKMARK",
+  "correlationId": "request-137",
+  "targetMessageId": "018f6b75-9200-7d00-a000-000000000001"
+}
+```
+
+Nudge (ephemeral, not persisted). `NUDGE` publishes `NUDGED` so other
+clients can surface an attention request from the actor. Because a nudge
+is deliberately attention-seeking, it has the tightest limit: 3 per 10s
+per user:
+
+```json
+{
+  "protocolVersion": 2,
+  "type": "NUDGE",
+  "correlationId": "request-138"
+}
+```
+
+Poll votes (ephemeral, not persisted). `VOTE` with `targetMessageId`
+(the poll message) and `content` set to exactly one of `A`, `B`, `C`,
+`D`, or `E` publishes a `VOTED` event carrying the option in `detail`;
+clients tally votes locally. Anything else is rejected with
+`INVALID_MESSAGE`. Rate-limited to 10 per 10s per user:
+
+```json
+{
+  "protocolVersion": 2,
+  "type": "VOTE",
+  "correlationId": "request-139",
+  "targetMessageId": "018f6b75-9200-7d00-a000-000000000001",
+  "content": "C"
+}
+```
+
 Like the other ephemeral events, the sender never receives its own
-stop-typing, pin, status, delivery, reaction-removal, hand, or mute event
-back, and over-limit events are silently dropped rather than treated as
-protocol violations. Read receipts (`ACK` with `afterMessageId`) are
-rate-limited to 10 per 10s per user, and `correlationId` must be at most
-128 characters.
+stop-typing, pin, status, delivery, reaction-removal, hand, mute,
+bookmark, nudge, or vote event back, and over-limit events are silently
+dropped rather than treated as protocol violations. Read receipts (`ACK`
+with `afterMessageId`) are rate-limited to 10 per 10s per user, `PING`
+is rate-limited to 10 per 10s per user (over-limit pings get no `PONG`),
+and `correlationId` must be at most 128 characters.
 
 ## Management API
 

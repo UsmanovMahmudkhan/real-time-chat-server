@@ -120,9 +120,18 @@ public final class V2SessionManager implements AutoCloseable {
                             state.tenantId, state.roomId, Instant.now(), event.correlationId(),
                             null, null, null, "Resume complete", null, null, null));
                 }
-                case PING -> enqueue(state, new ServerEvent(2, UuidV7.next(), ServerEventType.PONG,
-                        state.tenantId, state.roomId, Instant.now(), event.correlationId(),
-                        null, null, null, null, null, null, null));
+                case PING -> {
+                    // PING was the only unlimited client event: a flood of
+                    // pings cost one outbound PONG each. Over-limit pings
+                    // are silently dropped, like over-limit ephemeral
+                    // events, rather than treated as protocol violations.
+                    if (coordination.allow("ping-user", state.userIdString,
+                            10, Duration.ofSeconds(10))) {
+                        enqueue(state, new ServerEvent(2, UuidV7.next(), ServerEventType.PONG,
+                                state.tenantId, state.roomId, Instant.now(), event.correlationId(),
+                                null, null, null, null, null, null, null));
+                    }
+                }
                 case TYPING -> publishRateLimited(state, "typing-user", 5, () ->
                         ServerEvent.typing(state.tenantId, state.roomId,
                                 state.user.userId(), state.user.displayName(), event.correlationId()));
@@ -215,6 +224,31 @@ public final class V2SessionManager implements AutoCloseable {
                 case UNMUTE -> publishRateLimited(state, "mute-user", 5, () ->
                         ServerEvent.unmuted(state.tenantId, state.roomId,
                                 state.user.userId(), state.user.displayName(), event.correlationId()));
+                case BOOKMARK -> {
+                    requireTarget(event, "Bookmark");
+                    publishRateLimited(state, "bookmark-user", 10, () ->
+                            ServerEvent.bookmarked(state.tenantId, state.roomId,
+                                    state.user.userId(), state.user.displayName(),
+                                    event.targetMessageId(), event.correlationId()));
+                }
+                case UNBOOKMARK -> {
+                    requireTarget(event, "Unbookmark");
+                    publishRateLimited(state, "bookmark-user", 10, () ->
+                            ServerEvent.unbookmarked(state.tenantId, state.roomId,
+                                    state.user.userId(), state.user.displayName(),
+                                    event.targetMessageId(), event.correlationId()));
+                }
+                case NUDGE -> publishRateLimited(state, "nudge-user", 3, () ->
+                        ServerEvent.nudged(state.tenantId, state.roomId,
+                                state.user.userId(), state.user.displayName(), event.correlationId()));
+                case VOTE -> {
+                    requireTarget(event, "Vote");
+                    PollOptionValidator.requireValid(event.content());
+                    publishRateLimited(state, "vote-user", 10, () ->
+                            ServerEvent.voted(state.tenantId, state.roomId,
+                                    state.user.userId(), state.user.displayName(),
+                                    event.targetMessageId(), event.content(), event.correlationId()));
+                }
             }
         } catch (ProtocolException exception) {
             span.recordException(exception);
@@ -275,6 +309,8 @@ public final class V2SessionManager implements AutoCloseable {
             ServerEventType.STATUS_CHANGED, ServerEventType.REACTION_REMOVED,
             ServerEventType.HAND_RAISED, ServerEventType.HAND_LOWERED,
             ServerEventType.MUTED, ServerEventType.UNMUTED,
+            ServerEventType.BOOKMARKED, ServerEventType.UNBOOKMARKED,
+            ServerEventType.NUDGED, ServerEventType.VOTED,
             ServerEventType.JOINED, ServerEventType.LEFT);
 
     private static boolean isEphemeral(ServerEvent event) {
@@ -296,7 +332,7 @@ public final class V2SessionManager implements AutoCloseable {
      */
     private void publishRateLimited(SessionState state, String dimension, int limit,
                                     Supplier<ServerEvent> event) {
-        if (coordination.allow(dimension, state.user.userId().toString(),
+        if (coordination.allow(dimension, state.userIdString,
                 limit, Duration.ofSeconds(10))) {
             coordination.publish(event.get());
             ephemeralPublished.increment();
@@ -390,6 +426,9 @@ public final class V2SessionManager implements AutoCloseable {
     private static final class SessionState {
         private final Session session;
         private final AuthenticatedUser user;
+        // Cached once: every rate-limit check keys on this string, and
+        // re-rendering the UUID per event is pure allocation on hot paths.
+        private final String userIdString;
         private final UUID tenantId;
         private final UUID roomId;
         private final ArrayDeque<String> queue = new ArrayDeque<>();
@@ -402,6 +441,7 @@ public final class V2SessionManager implements AutoCloseable {
         private SessionState(Session session, AuthenticatedUser user, UUID tenantId, UUID roomId) {
             this.session = session;
             this.user = user;
+            this.userIdString = user.userId().toString();
             this.tenantId = tenantId;
             this.roomId = roomId;
         }

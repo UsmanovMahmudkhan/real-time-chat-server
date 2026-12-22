@@ -2,6 +2,27 @@
 
 All notable changes to this project will be documented in this file.
 
+## Unreleased - 2026-12-15
+
+- Added ephemeral message bookmarks (`BOOKMARK` / `BOOKMARKED`,
+  `UNBOOKMARK` / `UNBOOKMARKED`), sharing a 10 per 10s per-user rate
+  limit; a missing `targetMessageId` is rejected with `INVALID_MESSAGE`.
+  Bookmarks are provisional display signals like pins: not persisted and
+  not ownership-checked.
+- Added ephemeral nudges (`NUDGE` / `NUDGED`) so a participant can ask
+  the room for attention, rate-limited to 3 per 10s per user — the
+  tightest ephemeral limit, since a nudge is attention-seeking by design.
+- Added ephemeral poll votes (`VOTE` / `VOTED`): `targetMessageId` names
+  the poll message and `content` must be exactly one allowlisted option
+  (`A`–`E`, enforced by the new `PollOptionValidator`), carried in
+  `detail`; clients tally votes locally. Rate-limited to 10 per 10s per
+  user; anything else is rejected with `INVALID_MESSAGE`.
+- `PING` is now rate-limited to 10 per 10s per user; over-limit pings
+  are silently dropped (no `PONG`) instead of costing one outbound frame
+  each. It was previously the only unlimited client event.
+- Rate-limit checks now reuse a per-session cached user-id string
+  instead of re-rendering the UUID on every event.
+
 ## Unreleased - 2026-12-14
 
 - Added ephemeral reaction removal (`UNREACT` / `REACTION_REMOVED`) with
